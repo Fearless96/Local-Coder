@@ -111,7 +111,8 @@ def tools(agent):
             if before:
                 before(args)
             return run(job, args, ws.root, cancel, config, timeout)
-        return Tool(sp, go, lambda a: title.format(**a) if always or not config["auto_edit"] else None,
+        return Tool(sp, go, lambda a: title.format(**a) if not config["auto_run"] and (
+            always or not config["auto_edit"]) else None,
                     view=lambda a: view.format(slug(a["name"])))
 
     def make_room(args):

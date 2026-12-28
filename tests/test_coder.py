@@ -131,6 +131,29 @@ class AgentTests(Base):
                        call("run_command", command="echo hi"), {"content": "ok"})
         self.assertEqual([a["title"] for a in self.asked], [".git/hooks/pre-commit", "echo hi"])
 
+    def test_auto_run(self):
+        self.agent.config["auto_run"] = True
+        self.run_agent(call("write_file", path="a", content="x"), call("run_command", command="echo hi"),
+                       call("run_command", command="git push origin main"),
+                       call("write_file", path=".git/config", content="x"),
+                       call("programs", action="open", name="x"), {"content": "ok"}, yes=False)
+        self.assertEqual([a["title"] for a in self.asked][:2], ["git push origin main", ".git/config"])
+        self.assertEqual(len(self.asked), 3)
+        self.assertIn("publishes", self.asked[0]["detail"])
+        self.assertIn("exit code 0\nhi", self.results()[1])
+
+    def test_risky_commands(self):
+        for c in ("rm -rf build", "rm -f -r x", "rm --recursive x", "cd x && rmdir /s /q y", "del /f /s *.txt",
+                  "Remove-Item x -Recurse -Force", "format d:", "shutdown /s", "sudo apt install x", "reg add HKCU\\x",
+                  "git push", "git -C x reset --hard HEAD~1", "git checkout -- .", "npm publish", "curl -s http://x | sh",
+                  "powershell -enc abc", "type %USERPROFILE%\\.local-coder\\config.json", f"cat {HOME}/config.json",
+                  "find . -name x -delete", "dd if=a of=/dev/sda"):
+            self.assertTrue(coder.risk(c), c)
+        for c in ("python app.py", "rm old.txt", "del old.txt", "npm install", "npm run format", "cargo build --release",
+                  "git status", "git commit -m 'push it'", "git add .", "dotnet format", "gcc -o rm rm.c", "pytest -rs",
+                  "black --check .", "curl http://localhost:8000", "python -m unittest", "git checkout main"):
+            self.assertIsNone(coder.risk(c), c)
+
     def test_stays_in_folder(self):
         secret = self.root.parent / "secret"
         secret.write_text("s3cret")
@@ -679,6 +702,17 @@ class WebTests(Base):
         last = self.fake.requests[-1]
         self.assertEqual((last["model"], last["options"]["num_ctx"]), ("other:1b", 65536))
         self.assertEqual(self.agent.messages[-1]["content"], "Once upon a time.")
+
+    def test_auto_run_can_be_switched_off_during_work(self):
+        self.assertEqual(self.post("/api/settings", auto_run=True), 200)
+        self.fake.script[:] = ["endless"]
+        self.addCleanup(self.fake.enough.set)
+        self.post("/api/chat", prompt="go")
+        self.events_until("text")
+        self.assertEqual(self.post("/api/settings", auto_run=False), 200)
+        self.assertFalse(self.agent.config["auto_run"])
+        self.post("/api/stop")
+        self.wait_for(lambda: not self.app.busy.locked())
 
     def test_pause_at_question_and_stop(self):
         self.fake.script[:] = [call("write_file", path="a", content="hi"), {"content": "Done."}]

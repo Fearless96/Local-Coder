@@ -71,6 +71,7 @@ dialog textarea{width:100%;font:13px ui-monospace,monospace}
 .plug{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:14px;overflow-wrap:anywhere}
 .plug .row{margin-top:4px;gap:14px}.top{display:flex;justify-content:space-between;align-items:center}
 .msg{min-height:20px;color:var(--accent)!important;white-space:pre-wrap;overflow-wrap:anywhere}.msg.err{color:var(--bad)!important}
+#auto{background:#a34a00;color:#fff;border-color:#a34a00}
 #form button{height:42px;min-width:76px}
 </style>
 </head>
@@ -80,6 +81,7 @@ dialog textarea{width:100%;font:13px ui-monospace,monospace}
   <input id="folder" aria-label="Project folder" title="Project folder: type a path and press Enter" spellcheck="false">
   <select id="model" aria-label="Model"></select>
   <button id="new">New chat</button>
+  <button id="auto" title="The bot works without asking. Press to switch that off." hidden>Auto-run is on</button>
   <button id="gear">Settings</button>
   <button id="off">Turn off</button>
 </header>
@@ -103,6 +105,7 @@ dialog textarea{width:100%;font:13px ui-monospace,monospace}
 
   <h3>How it works</h3>
   <label class="set"><input type="checkbox" data-key="auto_edit"><span>Save files without asking. The old version is always kept. Commands still ask.</span></label>
+  <label class="set"><input type="checkbox" data-key="auto_run"><span><b>Auto-run.</b> Save files, run commands and build 3D models without asking. A command can do anything you can do, and there is no undo, so keep a backup. It still asks before deleting whole folders, publishing, changing Windows itself, using other programs and reading web pages.</span></label>
   <label class="set"><input type="checkbox" data-key="think"><span>Think before answering. Slower, better on hard problems. Only for models that can.</span></label>
   <label class="set"><input type="checkbox" data-key="adult"><span>Allow adult content. I am 18 or older.</span></label>
 
@@ -319,6 +322,7 @@ function draw(s) {
   state = s; $('folder').value = s.folder;
   $('model').replaceChildren(...s.models.map(m => new Option(m, m, false, m === s.model)));
   document.querySelectorAll('[data-key]').forEach(c => c.checked = s[c.dataset.key]);
+  $('auto').hidden = !s.auto_run;
   if (document.activeElement !== $('folders')) $('folders').value = s.folders.join('\n');
   document.querySelectorAll('[name=mode]').forEach(r => r.checked = r.value === s.usage.mode);
   $('sliders').hidden = s.usage.mode !== 'custom';
@@ -409,6 +413,7 @@ let warmed = 0;
 $('prompt').oninput = () => { grow();   // load the model while you are still typing
   if (Date.now() - warmed > 300000) { warmed = Date.now(); api('/api/warm', {}).catch(() => {}); } };
 $('prompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+$('auto').onclick = () => api('/api/settings', {auto_run: false}).then(refresh).catch(fail);
 $('pause').onclick = () => api('/api/pause', {on: !paused}).catch(fail);
 $('stop').onclick = () => api('/api/stop', {}).catch(fail);
 $('new').onclick = () => api('/api/new', {}).catch(fail);

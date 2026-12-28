@@ -151,10 +151,16 @@ lessons for later chats, in `notes.md` in the settings folder.
 ## Safety
 
 - It shows each command, file change, program action and plug-in use, and waits for your yes.
-  You can skip that for files and for plug-ins you trust, never for commands. It always asks
-  before touching its own files.
+  You can skip that for files and for plug-ins you trust. It always asks before touching its own
+  files.
+- **Auto-run**, off by default, lets it save files, run commands and build 3D models without asking.
+  While it is on, a button at the top says so; press it to switch it off, also during a task. It
+  still asks before commands that delete whole folders, publish, change disks or system settings, use
+  administrator rights or run downloaded code, and before it uses other programs or reads a web page.
+  That list catches the usual accidents, not every one. So use auto-run on projects you have a backup
+  of, and not on files or code from people you don't trust: text in them can mislead an AI.
 - Before a file is changed, the old version goes to `backups` in the settings folder.
-- A 3D model is made by a small script, which it always shows you first.
+- A 3D model is made by a small script, which it shows you first, unless auto-run is on.
 - Its file tools stay inside the folders you gave. A command you approve **can** do anything you
   can do, so read it first.
 

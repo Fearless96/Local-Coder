@@ -38,6 +38,7 @@ USE
   - Start it from the Start menu or the desktop.
   - Type what you want, for example: "Make a snake game in Python".
   - It asks before it changes files or runs commands. Read, then allow.
+    "Auto-run" in Settings lets it work without asking.
   - Your projects are in Documents, in the folder Local Coder.
   - "Settings" has the graphics card and processor usage, plug-ins, and
     access from other devices.

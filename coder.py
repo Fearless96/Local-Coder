@@ -338,6 +338,33 @@ def make_diff(path, old, new):
         path if old is not None else "(new file)", path, lineterm=""))
 
 
+# With auto-run on, these still ask. It catches the usual accidents; it is no protection against
+# a command that is made to hide what it does.
+RISKY = [(re.compile(p, re.I), why) for p, why in (
+    (r"\brm\s+(-\S+\s+)*-(-recursive|\w*r)|\b(del|erase|rd|rmdir)\b[^&|;]*\s/s\b|"
+     r"\b(remove-item|ri|rm|del|rd|rmdir)\b[^|;]*\s-r|\bfind\b.*\s-delete\b", "deletes whole folders"),
+    (r"\bformat(\.com)?\s+[a-z]:|\b(diskpart|mkfs\S*|fdisk|vssadmin|bcdedit|format-volume|clear-disk)\b|"
+     r"\bdd\b.*\bof=|\bcipher\b.*/w", "changes a disk"),
+    (r"\b(shutdown|reboot|poweroff|restart-computer|stop-computer)\b", "turns the computer off"),
+    (r"\b(sudo|doas|runas)\b|-verb\s+runas", "uses administrator rights"),
+    (r"\breg(\.exe)?\s+(add|delete|import)\b|\b(setx|set-executionpolicy|schtasks|crontab|new-service)\b|"
+     r"\b(set|new|remove)-itemproperty\b", "changes system settings"),
+    (r"\bgit\b.*\s(push|clean)\b|\bgit\b.*\sreset\b.*--hard|\bgit\b.*\s(checkout|restore)\s+(--\s+)?\.",
+     "publishes or discards work"),
+    (r"\b(npm|yarn|pnpm|cargo|poetry|gem|dotnet nuget|docker)\s+(publish|push)\b|\btwine\s+upload\b|\bgh\s+\w+\s+"
+     r"(create|delete|merge)\b", "publishes something"),
+    (r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(\S*sh|iex|python\S*|invoke-expression)\b|"
+     r"\b(iex|invoke-expression)\b|\s-e(nc|ncodedcommand)\b", "runs downloaded or hidden code"),
+    (r"\.local-coder\b", "touches the bot's own files"))]
+
+
+def risk(command):
+    """Why a command should be asked about even with auto-run on, or None."""
+    if any(str(p).lower() in command.lower() for p in (HOME, HERE)):
+        return "touches the bot's own files"
+    return next((why for pattern, why in RISKY if pattern.search(command)), None)
+
+
 def find_text_calls(text, names=TOOL_NAMES):
     """Tool calls that a model wrote out as JSON text instead of making them properly.
 
@@ -758,12 +785,16 @@ class Agent:
                 p, old, new = self.ws.plan_change(name, args)
                 rel = self.ws.rel(p)
                 detail = make_diff(rel, old, new)
-                if not self.config["auto_edit"] or self.ws.sensitive(p):
+                if not (self.config["auto_edit"] or self.config["auto_run"]) or self.ws.sensitive(p):
                     self.confirm(approve, {"tool": name, "title": rel, "detail": detail})
                 self.ws.save(p, new)
                 result = f"Saved {rel}."
             elif name == "run_command":
-                self.confirm(approve, {"tool": name, "title": args["command"], "detail": ""})
+                why = risk(args["command"])
+                if why or not self.config["auto_run"]:
+                    self.confirm(approve, {"tool": name, "title": args["command"], "detail":
+                                           f"Auto-run asks about this one: it {why}."
+                                           if why and self.config["auto_run"] else ""})
                 show({"type": "status", "text": f"Running {args['command']}"})
                 detail = result = self.ws.run_command(args["command"], self.cancel)
                 ok = result.startswith("exit code 0")
@@ -933,7 +964,7 @@ class App:
             a.model = pick_model(models)
         return {"models": models, "model": a.model, "folder": str(a.ws.root), "error": error,
                 "busy": self.busy.locked(), "paused": a.paused, "suggested": hardware_profile()[0], "home": str(HOME),
-                **{k: c[k] for k in ("online", "adult", "think", "auto_edit", "folders", "remote")},
+                **{k: c[k] for k in ("online", "adult", "think", "auto_edit", "auto_run", "folders", "remote")},
                 "has_password": bool(c.get("password")), "plugins": self.plugins.status(),
                 "address": f"https://{self.access.host}" if self.access.host else "",
                 "updates": self.updater.status, "latest": self.updater.summary(),
@@ -947,6 +978,10 @@ class App:
     def settings(self, body):
         """Returns a new session token if remote access was just switched on."""
         a, token = self.agent, None
+        if set(body) == {"auto_run"}:            # at any time: switching it off must never have to wait
+            self.config.save(auto_run=body["auto_run"] is True)
+            self.emit({"type": "changed"})
+            return token
         with self.changing() as paused:
             folders = body.get("folders", self.config["folders"])
             if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
@@ -954,7 +989,7 @@ class App:
             ws = Workspace(str(body.get("folder", a.ws.root)), folders)
             if paused and ws.root != a.ws.root:
                 raise ToolError("Press Stop first to choose another project folder.")
-            changes = {k: body[k] is True for k in ("online", "adult", "think", "auto_edit", "auto_update")
+            changes = {k: body[k] is True for k in ("online", "adult", "think", "auto_edit", "auto_run", "auto_update")
                        if k in body}
             if "folders" in body:
                 changes["folders"] = [str(f) for f in ws.others]
