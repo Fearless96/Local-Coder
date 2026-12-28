@@ -194,15 +194,19 @@ class AgentTests(Base):
 
     def test_code_that_was_only_shown_gets_saved(self):
         self.agent.config["auto_edit"] = True
-        shown = "Here it is:\n```go\npackage main\n\nfunc main() {\n}\n```\nDone."
-        self.run_agent({"content": shown}, {"content": "I will."}, {"content": "unused"})
-        self.assertEqual([m["content"] for m in self.agent.messages], ["do it", shown])     # just a question
-        self.assertNotIn("I will.", "".join(e.get("text", "") for e in self.events))
-        self.run_agent({"content": shown}, call("write_file", path="a.go", content="x"), {"content": "Saved it."})
-        self.assertEqual((self.root / "a.go").read_text(), "x")
+        shown = "Here it is:\n```go\npackage main\n\nfunc main() {\n}\n```\nType:\n```sh\na\nb\nc\nd\n```\nDone."
+        self.run_agent({"content": shown}, {"content": "QUESTION"})
+        self.assertEqual([m["content"] for m in self.agent.messages], ["do it", shown])
+        self.assertNotIn("QUESTION", "".join(e.get("text", "") for e in self.events))
+        self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": "`a.go`"}, {"content": "Saved it."})
+        self.assertEqual((self.root / "a.go").read_text(), "package main\n\nfunc main() {\n}\n")
         self.assertIn("Saved it.", self.events[-1]["text"])
+        (self.root / "a.go").write_text("x" * 500)
+        for name in ("a.go", "../../b.go", "I am not sure."):                   # a fragment, outside, no name
+            self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": name})
+        self.assertEqual((self.root / "a.go").read_text(), "x" * 500)
         self.fake.requests.clear()
-        self.run_agent({"content": "Use `x`:\n```sh\nls\n```"})                              # too short to matter
+        self.run_agent({"content": "Use `x`:\n```sh\nls\n```"})                 # too short to matter
         self.assertEqual(len(self.fake.requests), 1)
 
     def attach(self, name, data):

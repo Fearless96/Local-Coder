@@ -20,7 +20,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: python -m unittest discover tests
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover tests 2>&1 | tee log.txt || {
+            echo "::error::$(grep -aA25 -E '^(FAIL|ERROR):' log.txt | tail -c 3000 | sed 's/%/%25/g' | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          }
 
   setup:
     runs-on: ubuntu-latest

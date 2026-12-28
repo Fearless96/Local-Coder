@@ -160,7 +160,7 @@ def main(source, target):
             break
     if not "".join(out).strip():
         sys.exit("no text")
-    Path(target).write_text("".join(out), "utf-8")
+    Path(target).write_bytes("".join(out).encode("utf-8", "replace"))
 
 
 if __name__ == "__main__":
