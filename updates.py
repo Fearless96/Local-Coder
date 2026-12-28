@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from urllib.parse import quote, urlsplit
 
+import runtime
 import upgrade
 from common import HOME, Tool, ToolError, clip, spec, write_private
 
@@ -125,7 +126,7 @@ def tools():
 def installed_versions(names):
     """Versions of the languages on this computer. Works offline."""
     def one(name):
-        exe = shutil.which(name)
+        exe = shutil.which(name, path=runtime.path())
         if not exe:
             return None
         try:

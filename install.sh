@@ -9,7 +9,6 @@ if [ "$1" = "--uninstall" ]; then
     exit 0
 fi
 command -v python3 >/dev/null || { echo "Install Python 3.9 or newer first."; exit 1; }
-command -v ollama >/dev/null || echo "Note: install Ollama too, from https://ollama.com/download"
 mkdir -p "$to" "$HOME/.local/bin" "$HOME/Local Coder"
 [ "$from" = "$to" ] || cp -R "$from"/. "$to"/
 printf '#!/bin/sh\nexec python3 "%s/coder.py" "$@"\n' "$to" > "$HOME/.local/bin/local-coder"

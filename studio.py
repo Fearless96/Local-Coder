@@ -184,7 +184,8 @@ not installed yet. If the user wants one, tell them to press "Install the 3D stu
 class Installer:
     """Installs in the background, so the page stays usable."""
 
-    def __init__(self, changed):
+    def __init__(self, changed, job=None):
+        self.job = job or install                # job(say, cancel) returns what to tell the user
         self.changed, self.text, self.running = changed, "", False
         self.cancel = threading.Event()
 
@@ -192,6 +193,7 @@ class Installer:
         if self.running:
             raise ToolError("Already installing.")
         self.running = True
+        self.cancel.clear()
         threading.Thread(target=self.work, daemon=True).start()
 
     def say(self, text):
@@ -200,7 +202,7 @@ class Installer:
 
     def work(self):
         try:
-            self.text = install(self.say, self.cancel)
+            self.text = self.job(self.say, self.cancel)
         except Exception as e:
             self.text = str(e) or "Cancelled."
         self.running = False

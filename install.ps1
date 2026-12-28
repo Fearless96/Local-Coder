@@ -1,6 +1,6 @@
-# Installs Local Coder for the current Windows user. No administrator rights needed for the app; it also installs Python and Ollama, which runs the AI model, if they are missing. Run again to update.
+# Installs Local Coder for the current Windows user, with its own private Python and AI engine. No administrator rights needed. Run again to update.
 param([string]$Target = "$env:LOCALAPPDATA\LocalCoder", [switch]$Uninstall,
-      [string]$Parts = 'ask')            # the setup program passes the chosen parts, such as "tune studio model"
+      [string]$Parts = 'ask')            # the setup program passes the chosen parts, such as "studio model"
 $ErrorActionPreference = 'Stop'
 $setup = $Parts -ne 'ask'
 $script:problems = 0
@@ -14,6 +14,10 @@ $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Local Coder.lnk'
 $coder = Join-Path $Target 'coder.py'
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalCoder'
 $settings = Join-Path $HOME '.local-coder'
+$runtime = Join-Path $settings 'runtime'
+$python = Join-Path $runtime 'python\python.exe'
+$ProgressPreference = 'SilentlyContinue'       # its progress bar makes downloads very slow
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
 function Ask($question) { (Read-Host "$question [Y/n]") -notmatch '^\s*n' }
 function Want($part, $question) {
@@ -22,30 +26,27 @@ function Want($part, $question) {
 }
 function Tell($text) { Set-Content (Join-Path $Target 'setup-problem.txt') ($text -replace '\s+', ' ') -Encoding ascii }
 function Problem($text) { Write-Host $text -ForegroundColor Yellow; $script:problems++; if ($setup) { Tell $text } }
-function Refresh-Path {
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-}
-function Find-Python {
-    # 3.13 first: Blender's package for realistic pictures needs exactly that version.
-    if (Get-Command py -ErrorAction SilentlyContinue) {
-        # No double quotes in the Python code: Windows PowerShell drops them.
-        foreach ($version in '-3.13', '-3') {
-            $found = try { & py $version -c 'import sys; print(sys.executable * (sys.version_info >= (3, 9)))' 2>$null } catch { $null }
-            if ($LASTEXITCODE -eq 0 -and $found) { return [string]$found }
-        }
+function Get-Python {
+    # A complete Python for Local Coder alone: only files in its own folder, nothing installed in Windows.
+    # The version and checksum are fixed. 3.13, as Blender's package for realistic pictures needs exactly that.
+    if (Test-Path $python) { return }
+    Write-Host 'Getting the private Python ...'
+    $file = Join-Path $env:TEMP 'local-coder-python.zip'
+    for ($try = 1; ; $try++) {
+        try {
+            Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg' -OutFile $file -UseBasicParsing
+            break
+        } catch { if ($try -ge 4) { throw "Python could not be downloaded. Check the internet connection and run this again. ($_)" }; Start-Sleep 5 }
     }
-    $own = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\python.exe'
-    if (Test-Path $own) { return $own }
-    return $null
-}
-function Install-Program($id, $name, $shown = $name, $options = @()) {
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw "Please install $name yourself first, then run this again. (winget is missing on this PC.)"
+    if ((Get-FileHash $file -Algorithm SHA256).Hash -ne 'DCE409744B088F94C6E37BA41F8100C384C27E029E843237364C602D30D475E5') {
+        Remove-Item $file; throw 'The download of Python was damaged. Run this again.'
     }
-    Write-Host "Installing $shown. This can take a few minutes ..."
-    $out = & winget install --id $id --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements @options
-    if ($LASTEXITCODE) { Write-Host (($out | Select-Object -Last 4) -join "`n") }
-    Refresh-Path
+    $folder = Split-Path $python; $new = "$folder-new"
+    if (Test-Path $new) { Remove-Item $new -Recurse -Force }
+    Expand-Archive $file $new
+    if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
+    Move-Item (Join-Path $new 'tools') $folder
+    Remove-Item $new -Recurse -Force; Remove-Item $file
 }
 function New-Shortcut($path, $python, $folder) {
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
@@ -56,20 +57,6 @@ function New-Shortcut($path, $python, $folder) {
     $link.Description = 'Your own AI coding agent'
     $link.IconLocation = "$env:SystemRoot\System32\imageres.dll,109"
     $link.Save()
-}
-
-if ($Uninstall) {
-    if (-not (Test-Path $coder)) { throw "Local Coder is not in $Target." }
-    if (-not (Ask 'Remove Local Coder?')) { exit 0 }
-    Remove-Item $startMenu, $desktop -ErrorAction SilentlyContinue
-    if ((Test-Path $settings) -and -not (Ask 'Keep your settings, backups, plug-ins and the 3D studio?')) {
-        Remove-Item $settings -Recurse -Force
-    }
-    Remove-Item $entry -Recurse -ErrorAction SilentlyContinue
-    Set-Location $HOME
-    Remove-Item $Target -Recurse -Force
-    Write-Host 'Removed. Your projects, Ollama and Python are still there; remove those in Windows Settings if you like.'
-    exit 0
 }
 
 function Stop-Running {
@@ -84,22 +71,45 @@ function Stop-Running {
         Start-Sleep -Milliseconds 500
     }
 }
+function Stop-Engine {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, 'OrdinalIgnoreCase') } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep 1
+}
+
+if ($Uninstall) {
+    if (-not (Test-Path $coder)) { throw "Local Coder is not in $Target." }
+    if (-not (Ask 'Remove Local Coder?')) { exit 0 }
+    Remove-Item $startMenu, $desktop -ErrorAction SilentlyContinue
+    Stop-Running
+    Stop-Engine
+    if (Test-Path $runtime) { Remove-Item $runtime -Recurse -Force }
+    if ((Test-Path $settings) -and -not (Ask 'Keep your settings, backups, plug-ins, AI models and the 3D studio?')) {
+        Remove-Item $settings -Recurse -Force
+    }
+    Remove-Item $entry -Recurse -ErrorAction SilentlyContinue
+    Set-Location $HOME
+    Remove-Item $Target -Recurse -Force
+    Write-Host 'Removed. Your projects are still there.'
+    exit 0
+}
 
 if ($setup) {
     Remove-Item (Join-Path $Target 'setup-problem.txt') -ErrorAction SilentlyContinue
     Start-Transcript (Join-Path $Target 'setup-log.txt') -Force | Out-Null
 }
-$python = Find-Python
-if (-not $python) {
-    Install-Program 'Python.Python.3.13' 'Python' 'Python' @('--override', '/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 Shortcuts=0')
-    $python = Find-Python
-    if (-not $python) { throw 'Python was installed but not found. Restart the PC and run this again.' }
-}
+Get-Python
 Stop-Running
 Write-Host "Copying Local Coder to $Target ..."
 New-Item $Target -ItemType Directory -Force | Out-Null
 $source = [IO.Path]::GetFullPath($PSScriptRoot)
 if ($source -ne [IO.Path]::GetFullPath($Target)) { Copy-Item (Join-Path $source '*') $Target -Recurse -Force }
+
+# A 3D studio from an earlier version goes along to the private Python.
+$studio = Join-Path $settings 'studio'
+$made = Join-Path $studio 'pyvenv.cfg'
+if ((Test-Path $made) -and (Select-String $made -Pattern '^version\s*=\s*3\.13\.' -Quiet) -and -not (Select-String $made -Pattern (Split-Path $python) -SimpleMatch -Quiet)) {
+    & $python -m venv --upgrade $studio | Out-Host
+}
 
 $projects = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Local Coder'
 New-Item $projects -ItemType Directory -Force | Out-Null
@@ -113,23 +123,9 @@ if (-not $setup) {                            # the setup program registers its 
     }
 }
 
-if (Want 'tune' 'Set the AI engine to use less graphics memory? (recommended)') {
-    Write-Host 'Setting the AI engine to use less graphics memory ...'
-    & $python $coder --tune | Out-Null
-    foreach ($name in [Environment]::GetEnvironmentVariables('User').Keys) {      # so that it starts with them
-        if ($name -like 'OLLAMA_*') { Set-Item "env:$name" ([Environment]::GetEnvironmentVariable($name, 'User')) }
-    }
-}
-if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    # Ollama runs the AI model. This marker makes its app start in the background, without a window.
-    $marker = Join-Path $env:LOCALAPPDATA 'Ollama'
-    New-Item $marker -ItemType Directory -Force | Out-Null
-    New-Item (Join-Path $marker 'upgraded') -ItemType File -Force | Out-Null
-    Install-Program 'Ollama.Ollama' 'Ollama' 'the AI engine' @('--override', '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES')
-    if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-        throw 'The AI engine could not be installed. Get Ollama from https://ollama.com/download, install it, and run this setup again.'
-    }
-}
+Write-Host 'Getting the built-in AI engine (1.8 GB) ...'
+& $python $coder --install-engine | Out-Host
+if ($LASTEXITCODE) { throw 'The AI engine could not be installed. Check the internet connection and disk space, and run this again; it goes on where it stopped.' }
 if (Want 'studio' 'Install the 3D studio for STL models, physics and landscapes? (about 1.5 GB)') {
     & $python $coder --install-studio | Out-Host
     if ($LASTEXITCODE) { Problem 'The 3D studio did not install. You can try again later under Settings.' }

@@ -1,8 +1,10 @@
 """Run with: python -m unittest discover tests   (no model needed: Ollama is faked)"""
+import hashlib
 import http.client
 import io
 import json
 import os
+import platform
 import shutil
 import stat
 import sys
@@ -23,6 +25,8 @@ _home = tempfile.TemporaryDirectory()
 os.environ["LOCAL_CODER_HOME"] = _home.name
 import access  # noqa: E402
 import attach  # noqa: E402
+import commands  # noqa: E402
+import runtime  # noqa: E402
 import coder  # noqa: E402
 import plugins  # noqa: E402
 import programs  # noqa: E402
@@ -257,6 +261,52 @@ class AgentTests(Base):
         with self.assertRaises(ToolError):
             attach.save(self.agent.ws, "cut.txt", 10, io.BytesIO(b"123"))
         self.assertEqual(list((self.root / "attachments").iterdir()), [])
+
+    def test_plan_mode_changes_nothing(self):
+        self.agent.config.update(auto_edit=True, auto_run=True)
+        self.fake.script[:] = [call("write_file", path="a", content="x"), call("run_command", command="echo x > b"),
+                               {"content": "1. Do it\n```py\na\nb\nc\nd\n```"}]
+        self.agent.run("add a", self.events.append, lambda r: True, plan=True)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertTrue(all("plan mode" in r for r in self.results()))
+        self.run_agent(call("write_file", path="a", content="x"), {"content": "ok"})
+        self.assertTrue((self.root / "a").exists())
+
+    def test_task_list(self):
+        self.run_agent(call("update_tasks", tasks="- [x] One\n[>] Two\n[ ] Three"), {"content": "ok"})
+        shown = next(e for e in self.events if e["type"] == "tasks")["tasks"]
+        self.assertEqual([(t["text"], t["done"], t["now"]) for t in shown],
+                         [("One", True, False), ("Two", False, True), ("Three", False, False)])
+
+    def test_helper_can_only_read(self):
+        self.agent.config.update(auto_edit=True, auto_run=True)
+        (self.root / "app.py").write_text("secret = 1")
+        self.run_agent(call("ask_helper", task="where is secret"), call("search", pattern="secret"),
+                       call("write_file", path="bad", content="x"), {"content": "In app.py:1"}, {"content": "Found."})
+        self.assertFalse((self.root / "bad").exists())
+        self.assertIn("In app.py:1", self.results()[0])
+        self.assertEqual(self.agent.messages[-1]["content"], "Found.")
+        tools = {t["function"]["name"] for t in self.fake.requests[1]["tools"]}
+        self.assertFalse(tools & {"write_file", "run_command", "ask_helper", "programs"})
+
+    def test_make_it_yours(self):
+        me = {"name": "Buddy {x}", "instructions": "Always use tabs {}.", "length": "short", "creativity": 70}
+        self.agent.config["me"] = commands.customize({}, me)
+        (self.root / "LOCAL.md").write_text("Build with zork.")
+        self.run_agent({"content": "ok"})
+        sent = self.fake.requests[-1]
+        for part in ("You are Buddy {x},", "Always use tabs {}.", "Keep answers short", "Build with zork."):
+            self.assertIn(part, sent["messages"][0]["content"])
+        self.assertEqual(sent["options"]["temperature"], .7)
+        for bad in ({"color": "red;}"}, {"length": "x"}, {"creativity": 101}, {"creativity": True}, {"instructions": "x" * 7000}, 5):
+            self.assertRaises(ToolError, commands.customize, {}, bad)
+
+    def test_always_allowed_command(self):
+        self.agent.config["allow"] = [{"folder": str(self.agent.ws.root), "command": "echo hi"},
+                                      {"folder": str(self.agent.ws.root), "command": "git push"}]
+        self.run_agent(call("run_command", command="echo hi"), call("run_command", command="echo hi there"),
+                       call("run_command", command="git push"), {"content": "ok"}, yes=False)
+        self.assertEqual([(a["title"], a["always"]) for a in self.asked], [("echo hi there", True), ("git push", False)])
 
     def test_stays_in_folder(self):
         secret = self.root.parent / "secret"
@@ -594,6 +644,64 @@ class StudioTests(Base):
         self.assertEqual((a == b, len(a)), (True, 513 * 513 * 4))
 
 
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        for name, value in (("DIR", self.tmp / "r"), ("MODELS", self.tmp / "models"), ("ENGINE", self.tmp / "r" / "engine")):
+            p = mock.patch.object(runtime, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_install_goes_on_and_checks(self):
+        exe = "ollama.exe" if os.name == "nt" else "bin/ollama"
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr(exe, os.urandom(300_000))
+        data, asked = data.getvalue(), []
+
+        class Files(BaseHTTPRequestHandler):
+            def do_GET(self):
+                at = int(self.headers["Range"][6:-1])
+                asked.append(at)
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(data) - at))
+                self.end_headers()
+                self.wfile.write(data[at:at + 200_000])            # the first time, the connection breaks
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        kind = f"{platform.system()} {platform.machine()}"
+        files = lambda checksum: {k: ("e.zip", len(data), checksum) for k in (kind, "Darwin")}
+        with mock.patch.multiple(runtime, SOURCE=f"http://127.0.0.1:{server.server_port}/", FILES=files("0" * 64)), \
+                mock.patch.object(runtime.threading, "Event", lambda: mock.Mock(is_set=lambda: False)):
+            self.assertRaisesRegex(ToolError, "damaged", runtime.install, lambda s: None)
+            self.assertIsNone(runtime.own())
+            asked.clear()
+            with mock.patch.object(runtime, "FILES", files(hashlib.sha256(data).hexdigest())), \
+                    mock.patch.dict(os.environ, {"OLLAMA_MODELS": str(self.tmp / "none")}):
+                runtime.install(lambda s: None)
+        self.assertEqual(asked[:2], [0, 200_000])
+        self.assertTrue(runtime.own())
+        self.assertFalse(runtime.outdated())
+
+    def test_existing_models_are_used(self):
+        theirs = self.tmp / "theirs"
+        (theirs / "blobs").mkdir(parents=True)
+        (theirs / "manifests" / "x").mkdir(parents=True)
+        (theirs / "blobs" / "sha256-1").write_text("big")
+        (theirs / "manifests" / "x" / "m").write_text("{}")
+        with mock.patch.dict(os.environ, {"OLLAMA_MODELS": str(theirs)}):
+            runtime.adopt(lambda s: None)
+        self.assertTrue(os.path.samefile(theirs / "blobs" / "sha256-1", self.tmp / "models" / "blobs" / "sha256-1"))
+        self.assertEqual(runtime.models_folder(), self.tmp / "models")
+
+
 class OtherTests(unittest.TestCase):
     def test_program_commands(self):
         cmd = programs.manager_command("winget", "update", "Mozilla.Firefox & del x")
@@ -902,6 +1010,40 @@ class WebTests(Base):
             down.start()
             coder.stop_older(url)
         self.assertTrue(self.app.closing.is_set())
+
+    def test_commands(self):
+        self.addCleanup(shutil.rmtree, commands.FOLDER, True)
+        self.assertEqual(self.post("/api/commands", name="/Page", text="Make a page about $ARGUMENTS."), 200)
+        for name in ("clear", "../x", "", "a b"):
+            self.assertEqual(self.post("/api/commands", name=name, text="x"), 400)
+        self.fake.script[:] = [{"content": "ok"}]
+        self.assertEqual(self.post("/api/chat", prompt="/page cats"), 200)
+        self.assertEqual(self.events_until("text_done")[-1]["text"], "ok")
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "Make a page about cats.")
+        self.wait_for(lambda: not self.app.busy.locked())
+        self.assertEqual(self.post("/api/chat", prompt="/nope"), 400)
+        self.fake.script[:] = [{"content": "ok"}, {"content": "They like cats."}]
+        self.assertEqual(self.post("/api/chat", prompt="/etc/hosts is what"), 200)          # a path, not a command
+        self.wait_for(lambda: not self.app.busy.locked())
+        self.assertEqual(self.post("/api/chat", prompt="/compact"), 200)
+        self.wait_for(lambda: self.agent.summary and not self.app.busy.locked())
+        self.assertEqual((self.agent.messages, self.agent.summary), ([], "They like cats."))
+        self.assertEqual(self.post("/api/chat", prompt="/clear"), 200)
+        self.assertEqual(self.agent.summary, "")
+        self.assertEqual(self.post("/api/commands", name="page", text=""), 200)
+        self.assertEqual(commands.own(), {})
+
+    def test_always_allow_is_kept(self):
+        self.fake.script[:] = [call("run_command", command="echo hi"), {"content": "ok"}]
+        self.post("/api/chat", prompt="go")
+        ask = self.events_until("approve")[-1]
+        self.post("/api/approve", id=ask["id"], yes=True, always=True)
+        self.wait_for(lambda: not self.app.busy.locked())
+        self.assertEqual(self.app.config["allow"], [{"folder": str(self.agent.ws.root), "command": "echo hi"}])
+        self.assertEqual(self.post("/api/settings", allow=[{"folder": "/", "command": "x"}]), 200)
+        self.assertEqual(len(self.app.config["allow"]), 1)                 # can only be emptied from the page
+        self.post("/api/settings", allow=[])
+        self.assertEqual(self.app.config["allow"], [])
 
     def test_choose_folder(self):
         q = "/api/folders?path=" + urllib.parse.quote(str(self.root))

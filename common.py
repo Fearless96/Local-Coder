@@ -26,7 +26,7 @@ class Config(dict):
     """Settings, kept in config.json. Only this user can read the file."""
     DEFAULTS = {"online": True, "adult": False, "think": False, "auto_edit": False,
                 "folders": [], "remote": False, "usage": {"mode": "fast"},
-                "context": 0, "auto_update": True, "auto_run": False}
+                "context": 0, "auto_update": True, "auto_run": False, "me": {}, "allow": []}
 
     def __init__(self, path=None):
         super().__init__(self.DEFAULTS)

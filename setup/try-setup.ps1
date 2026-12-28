@@ -1,5 +1,6 @@
-# Tries the setup program on a real Windows. Normally with a stand-in for Ollama, so that no AI model
-# is downloaded. With -Real it installs the real one with a tiny model, and checks that no window shows.
+# Tries the setup program on a real Windows, with a tiny AI model, and checks that no window shows. Normally the
+# bot then talks to a stand-in for the model, to get fixed answers. With -Real it uses the built-in engine,
+# on a machine without Python.
 param([string]$Setup, [switch]$Real)
 $ErrorActionPreference = 'Stop'
 $app = "$env:LOCALAPPDATA\LocalCoder"
@@ -26,8 +27,9 @@ function Windows {
 
 $work = Join-Path $env:RUNNER_TEMP 'try'
 New-Item $work -ItemType Directory -Force | Out-Null
+$env:LOCAL_CODER_MODEL = 'qwen2.5:0.5b'
+$runtime = "$HOME\.local-coder\runtime"
 if ($Real) {
-    $env:LOCAL_CODER_MODEL = 'qwen2.5:0.5b'
     # Hide the Python that this test machine has, to try a computer without it.
     Get-Command py -All -ErrorAction SilentlyContinue | ForEach-Object { Rename-Item $_.Source 'py-hidden.exe' }
     Check 'Ollama is not here yet' (-not (Get-Command ollama -ErrorAction SilentlyContinue))
@@ -62,7 +64,7 @@ $canSee = [bool](Windows | Where-Object { $_ -match 'notepad' })
 Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 $before = @(Windows); $seen = @()
 $run = Start-Process $Setup '/S' -PassThru
-$end = (Get-Date).AddMinutes(18)
+$end = (Get-Date).AddMinutes(25)
 while (-not $run.HasExited) {
     if ((Get-Date) -gt $end) { throw 'The setup program did not finish.' }
     $seen += Windows | Where-Object { $_ -notin $before }
@@ -84,18 +86,18 @@ $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalCoder'
 Check 'program files' (Test-Path "$app\coder.py")
 Check 'Start menu shortcut' (Test-Path $menu)
 Check 'listed in Windows Settings' (Test-Path $entry)
-if ($Real) { Check 'Python was installed' (Test-Path "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe") }
-else { Check 'the Python that was there is used' (-not (Test-Path "$env:LOCALAPPDATA\Programs\Python\Python313")) }
+Check 'private Python' (Test-Path "$runtime\python\python.exe")
+Check 'private AI engine' (Test-Path "$runtime\engine\ollama.exe")
+$listed = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName }
+Check "no other programs installed: $($listed -join '; ')" (-not ($listed -match 'Ollama|Python 3'))
 Check '3D studio' (Test-Path "$HOME\.local-coder\studio\ready")
 Check 'Blender for pictures' (Test-Path "$HOME\.local-coder\studio\bpy")
-Check 'graphics memory setting' ([Environment]::GetEnvironmentVariable('OLLAMA_FLASH_ATTENTION', 'User') -eq '1')
-if ($Real) {
-    $env:Path += ";$env:LOCALAPPDATA\Programs\Ollama"
-    Check 'AI model' ((& ollama list) -match 'qwen2.5:0.5b')
-}
+Check 'AI model' ([bool](Get-ChildItem "$HOME\.local-coder\models\blobs" -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 100MB }))
 
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$bot = Start-Process $link.TargetPath "$($link.Arguments) --no-browser" -WorkingDirectory $link.WorkingDirectory -PassThru
+Check 'the shortcut uses the private Python' ($link.TargetPath -like "$runtime\python\*")
+$more = if ($Real) { '' } else { ' --ollama http://127.0.0.1:11434' }
+$bot = Start-Process $link.TargetPath "$($link.Arguments) --no-browser$more" -WorkingDirectory $link.WorkingDirectory -PassThru
 $headers = @{ 'X-Local-Coder' = '1' }; $url = 'http://127.0.0.1:8765'; $state = $null
 for ($i = 0; $i -lt 60 -and -not $state; $i++) {
     Start-Sleep 1
@@ -129,7 +131,9 @@ for line in call("/api/events?after=0&run="):
     if e["type"] == until: break
 '@ | Set-Content "$work\client.py" -Encoding ascii
 if ($Real) {
-    python "$work\client.py" $url 'Say hello in one short sentence. Use no tools.' text_done
+    Check "built-in engine in use: $($state.engine.own)" ($state.engine.own -and $state.model -eq 'qwen2.5:0.5b')
+    $python = $link.TargetPath
+    & $python "$work\client.py" $url 'Say hello in one short sentence. Use no tools.' text_done
     Check 'the AI answers' ($LASTEXITCODE -eq 0)
 } else {
     python "$work\client.py" $url 'make a cube' tool
@@ -137,8 +141,12 @@ if ($Real) {
 }
 Invoke-RestMethod "$url/api/off" -Method Post -Headers $headers -Body '{}' | Out-Null
 Check 'turns off' ($bot.WaitForExit(30000))
+Start-Sleep 3
+$left = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, 'OrdinalIgnoreCase') } | ForEach-Object { $_.ProcessName })
+Check "nothing keeps running: $left" (-not $left)
 Start-Process "$app\uninstall.exe" '/S' -Wait
 for ($i = 0; $i -lt 30 -and (Test-Path "$app\coder.py"); $i++) { Start-Sleep 1 }
 Start-Sleep 2
 Check 'removed' (-not (Test-Path $app) -and -not (Test-Path $menu) -and -not (Test-Path $entry))
+Check 'engine and Python removed' (-not (Test-Path $runtime))
 Check 'settings and projects kept' ((Test-Path "$HOME\.local-coder") -and (Test-Path $link.WorkingDirectory))

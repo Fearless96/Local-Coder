@@ -14,6 +14,7 @@ const paint = () => { document.documentElement.dataset.theme = dark() ? 'dark' :
 paint();
 </script>
 <style>
+:root{accent-color:var(--accent)}
 :root{color-scheme:light;--bg:#f6f7f5;--panel:#fff;--ink:#1d2420;--mute:#5f6b64;--line:#d9ded9;
 --accent:#1f6f4a;--on:#fff;--code:#eef1ed;--add:#dff2e4;--del:#fbe3e0;--bad:#ad2f22}
 :root[data-theme=dark]{color-scheme:dark;--bg:#141816;--panel:#1c211e;--ink:#e4e9e5;--mute:#98a49c;
@@ -83,6 +84,17 @@ dialog textarea{width:100%;font:13px ui-monospace,monospace}
 .file{font-size:13px;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:2px 4px 2px 8px;
 display:inline-flex;gap:6px;align-items:center;max-width:100%;overflow-wrap:anywhere}
 #form .file button{height:auto;min-width:0;padding:0 7px;border:0;background:none}
+#extras{margin-top:6px!important;gap:6px!important}#form #extras button{height:auto;min-width:0;padding:3px 10px;font-size:13px}
+#plan[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
+#form{position:relative}#menu{position:absolute;bottom:100%;left:0;right:0;max-width:820px;margin:0 auto 4px;padding:4px;list-style:none;
+max-height:46dvh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px #0003}
+#menu li{padding:6px 10px;border-radius:6px;cursor:pointer;font-size:14px;color:var(--mute)}#menu li b{color:var(--ink);margin-right:8px}
+#menu li[aria-selected=true]{background:var(--code)}
+.tasks{list-style:none;padding:8px 14px;margin:8px 0;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:14px}
+.tasks .done{color:var(--mute);text-decoration:line-through}.tasks .now{font-weight:600}
+.planned{display:flex;gap:8px;margin:10px 0 16px}.models{display:flex;justify-content:space-between;gap:10px;align-items:center;margin:4px 0;font-size:14px;overflow-wrap:anywhere}
+.fields{display:grid;grid-template-columns:130px 1fr;gap:8px 12px;align-items:center;font-size:14px}.fields textarea{grid-column:2}
+input[type=color]{padding:2px;width:56px;height:34px}@media(max-width:520px){.fields{grid-template-columns:1fr}.fields textarea{grid-column:1}}
 .user .file{margin:8px 6px 0 0;padding-right:8px;background:var(--panel)}
 .drop #form{outline:2px dashed var(--accent);outline-offset:-6px}
 #here{font:13px ui-monospace,monospace;color:var(--ink);overflow-wrap:anywhere;margin-top:12px}
@@ -96,7 +108,7 @@ display:inline-flex;gap:6px;align-items:center;max-width:100%;overflow-wrap:anyw
 </head>
 <body>
 <header>
-  <b>Local Coder</b>
+  <b id="name">Local Coder</b>
   <input id="folder" aria-label="Project folder" title="Files are saved here. Type a path and press Enter, or press Choose folder" spellcheck="false">
   <button id="choose">Choose folder</button>
   <select id="model" aria-label="Model"></select>
@@ -109,12 +121,14 @@ display:inline-flex;gap:6px;align-items:center;max-width:100%;overflow-wrap:anyw
 </header>
 <main id="main"><div id="log"></div><div id="status" role="status"></div></main>
 <form id="form"><p id="files" hidden></p><div>
-  <button type="button" id="attach">Attach</button><input type="file" id="pickfile" multiple hidden>
   <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="What should I build or fix?" autofocus></textarea>
   <button class="go" id="send">Send</button>
   <button type="button" id="pause" hidden>Pause</button>
   <button type="button" id="stop" hidden>Stop</button>
-</div></form>
+</div><div id="extras"><button type="button" id="attach">Attach</button><input type="file" id="pickfile" multiple hidden>
+  <button type="button" id="plan" aria-pressed="false" title="Look first and make a plan. Nothing is changed until you say so.">Plan first</button>
+  <button type="button" id="slash" title="Show the commands">/ Commands</button></div>
+  <ul id="menu" role="listbox" aria-label="Commands" hidden></ul></form>
 
 <dialog id="login"><div>
   <h2>Local Coder</h2><p>Sign in to use this computer from here.</p>
@@ -143,9 +157,31 @@ display:inline-flex;gap:6px;align-items:center;max-width:100%;overflow-wrap:anyw
   <label class="set"><input type="checkbox" data-key="auto_update"><span>Install new versions of Local Coder at the next start, after testing them.</span></label>
   <label class="set"><input type="checkbox" data-key="online"><span>Use the internet for daily updates and to look up documentation. Off means fully offline, except when you press the button above.</span></label>
 
-  <h3>Colours</h3>
-  <div class="row"><select id="look" aria-label="Colours"><option value="auto">Same as this device</option>
-  <option value="light">Light</option><option value="dark">Dark</option></select></div>
+  <h3>Make it yours</h3>
+  <div class="fields">
+    <label for="mename">Its name</label><input id="mename" maxlength="40">
+    <label for="mecolor">Colour</label><div class="row"><input type="color" id="mecolor"><button id="nocolor">Standard colour</button></div>
+    <label for="look">Light or dark</label><select id="look"><option value="auto">Same as this device</option>
+    <option value="light">Light</option><option value="dark">Dark</option></select>
+    <label for="melength">Answers</label><select id="melength"><option value="short">Short</option><option value="normal">Normal</option><option value="detailed">Detailed, with explanations</option></select>
+    <label for="mecreative">Creativity</label><div class="row"><input type="range" id="mecreative" min="0" max="100" step="5" style="padding:0"><output id="mecreativeout"></output></div>
+    <label for="meinstructions">How it should work</label><textarea id="meinstructions" rows="5" maxlength="6000" placeholder="For example: Always answer in Dutch. Use 2 spaces. Explain errors simply. Make web pages dark by default."></textarea>
+  </div>
+  <p>Low creativity is best for code; higher gives more varied ideas and texts. For one project only, put a file LOCAL.md in its folder; /init writes one for you.</p>
+  <button id="mesave" class="go">Save</button>
+
+  <h3>Your own commands</h3>
+  <p>Text you use often, started by typing / and its name. $ARGUMENTS stands for what you type after it.</p>
+  <div id="mycommands"></div>
+  <div class="row"><input id="cname" aria-label="Name of the command" placeholder="Name, such as page"></div>
+  <textarea id="ctext" rows="3" aria-label="What the command says" placeholder="Make a web page about $ARGUMENTS in my usual style: one file, dark, no libraries." style="margin:8px 0"></textarea>
+  <button id="csave">Save command</button>
+
+  <h3>AI models</h3>
+  <p id="engineinfo"></p>
+  <div id="modellist"></div>
+  <div class="row"><input id="mname" aria-label="Name of a model" spellcheck="false"><button id="mget">Download</button><button id="mstop">Stop the download</button></div>
+  <div class="row" style="margin-top:8px"><button id="engine">Use a built-in AI engine</button></div>
 
   <h3>How it works</h3>
   <label class="set"><input type="checkbox" data-key="auto_edit"><span>Save files without asking. The old version is always kept. Commands still ask.</span></label>
@@ -172,6 +208,9 @@ display:inline-flex;gap:6px;align-items:center;max-width:100%;overflow-wrap:anyw
 
   <h3>3D studio</h3>
   <p id="studioinfo"></p><button id="studio">Install the 3D studio</button>
+
+  <h3>Commands it may always run</h3>
+  <p id="allowinfo"></p><button id="forget">Ask about all of them again</button>
 
   <h3>Other folders it may use</h3>
   <p>One full path on each line, for example of other programs you own.</p>
@@ -275,7 +314,8 @@ function detail(text) {
   return pre;
 }
 
-const DOING = {list_files: 'Listed files', read_file: 'Read', search: 'Searched for', write_file: 'Wrote',
+let tasks = null;
+const DOING = {ask_helper: 'Helper looked up', list_files: 'Listed files', read_file: 'Read', search: 'Searched for', write_file: 'Wrote',
   edit_file: 'Edited', run_command: 'Ran', remember: 'Remembered',
   make_3d_model: 'Built', simulate_physics: 'Simulated', make_world: 'Created', render_image: 'Rendered', read_web: 'Read', package_info: 'Looked up', programs: 'Programs', control_window: 'Used'};
 function show(ev) {
@@ -292,8 +332,13 @@ function show(ev) {
   if (ev.type === 'reset') { log.replaceChildren(); live = null; hello(); refresh(); return; }
   if (ev.type === 'busy') { setBusy(ev.on); if (ev.note) $('status').textContent = ev.note; if (!ev.on) refresh(); return; }
   if (ev.type === 'paused') { setPaused(ev.on, ev.soon); return; }
-  if (ev.type === 'answered') { document.getElementById('ask-' + ev.id)?.remove(); document.title = 'Local Coder'; return; }
+  if (ev.type === 'answered') { document.getElementById('ask-' + ev.id)?.remove(); document.title = title; return; }
   if (ev.type === 'changed') { refresh(); return; }
+  if (ev.type === 'help') { drawLive(); $('hello')?.remove(); const u = el('ul', 'tasks'); for (const c of ev.commands) { const l = el('li'); l.append(el('code', '', '/' + c.name), ' ' + c.about); u.append(l); } log.append(u); main.scrollTop = main.scrollHeight; return; }
+  if (ev.type === 'tasks') { tasks?.remove(); tasks = el('ul', 'tasks'); for (const t of ev.tasks) tasks.append(el('li', t.done ? 'done' : t.now ? 'now' : '', (t.done ? '✓ ' : t.now ? '▸ ' : '○ ') + t.text)); log.append(tasks); if (stick) main.scrollTop = main.scrollHeight; return; }
+  if (ev.type === 'planned') { const row = el('div', 'planned'), go = el('button', 'go', 'Carry out this plan'), no = el('button', '', 'Change the plan');
+    go.onclick = () => { setPlan(false); submit('Carry out this plan.'); }; no.onclick = () => { setPlan(true); $('prompt').focus(); }; row.append(go, no); log.append(row); if (stick) main.scrollTop = main.scrollHeight; return; }
+  if (ev.type === 'user') { document.querySelectorAll('.planned').forEach(p => p.remove()); tasks = null; }
   if (ev.type === 'user') { $('hello')?.remove(); live = null; const u = el('div', 'user', ev.text);
     if (ev.files?.length) { const row = el('div'); for (const f of ev.files) row.append(el('span', 'file', f.split('/').pop())); u.append(row); }
     log.append(u); status('Thinking…'); }
@@ -332,14 +377,16 @@ function ask(ev) {
   const [ask, verb] = {run_command: ['Run this command? ', 'Run'], write_file: ['Save this change? ', 'Save'],
     edit_file: ['Save this change? ', 'Save'], remember: ['Remember this for later chats? ', 'Remember']}[ev.tool] || ['Allow this? ', 'Allow'];
   const box = el('div', 'ask'), p = el('p'), row = el('div', 'row');
-  box.id = 'ask-' + ev.id; document.title = '(!) Local Coder needs your answer';
+  box.id = 'ask-' + ev.id; document.title = `(!) ${title} needs your answer`;
   p.append(ask, el('code', '', ev.title));
   box.append(p); if (ev.detail) box.append(detail(ev.detail));
   const yes = el('button', 'go', verb), no = el('button', '', 'Decline');
-  const answer = v => { box.remove(); status('Working…');
-    api('/api/approve', {id: ev.id, yes: v}).catch(e => show({type: 'error', text: e.message})); };
+  const answer = (v, always) => { box.remove(); status('Working…');
+    api('/api/approve', {id: ev.id, yes: v, always: !!always}).catch(e => show({type: 'error', text: e.message})); };
   yes.onclick = () => answer(true); no.onclick = () => answer(false);
-  row.append(yes, no); box.append(row); log.append(box); status('Waiting for your answer');   // no autofocus: a stray Enter must not approve
+  row.append(yes, no);
+  if (ev.always) { const a = el('button', '', 'Always allow this here'); a.title = 'This exact command, in this project folder'; a.onclick = () => answer(true, true); row.append(a); }
+  box.append(row); log.append(box); status('Waiting for your answer');   // no autofocus: a stray Enter must not approve
 }
 let statusText = '', since = 0;
 function status(t) { if (t !== statusText) { if (t.split(' ')[0] !== statusText.split(' ')[0]) since = Date.now(); statusText = t; tick(); } }
@@ -359,7 +406,7 @@ function setPaused(on, soon) {   // while paused, the model and the settings can
 }
 function setBusy(b) {
   busy = b; $('send').hidden = b; $('stop').hidden = $('pause').hidden = !b; setPaused(false);
-  $('attach').hidden = b;
+  $('extras').hidden = b; if (b) $('menu').hidden = true;
   for (const id of ['folder', 'choose', 'model', 'new']) $(id).disabled = b;
   if (!b) { live = null; status(''); document.querySelectorAll('.ask').forEach(e => e.remove()); }
 }
@@ -367,10 +414,15 @@ function setBusy(b) {
 function hello() {
   const box = el('div'); box.id = 'hello';
   box.append(el('h1', '', 'What are we building?'));
-  if (state.error || !state.models.length) {
-    box.append(el('p', 'error', state.error || 'No model is installed yet.'),
-      el('p', '', state.error ? 'Start Ollama, then reload this page.' : 'Run this once in a terminal, then reload this page:'));
-    if (!state.error) box.append(codeBlock('terminal', 'ollama pull ' + state.suggested));
+  const eng = state.engine || {};
+  if (eng.running || state.error || !state.models.length) {
+    if (eng.running) box.append(el('p', '', eng.text), el('p', '', 'This is needed once. You can close this page; it goes on.'));
+    else {
+      box.append(el('p', 'error', eng.text && !eng.text.endsWith('…') && !/ready/.test(eng.text) ? eng.text : state.error || (eng.there ? 'There is no AI model yet.' : 'The AI engine and an AI model are still needed.')));
+      const b = el('button', 'go', state.error ? 'Start the AI engine' : `Download what is needed (${eng.there ? '' : '1.8 GB engine and '}${state.suggested_size} model)`);
+      b.onclick = () => api('/api/models', {action: 'get'}).catch(fail); box.append(b);
+      if (!state.error) box.append(el('p', '', `${state.suggested} suits this computer. After this it works without internet.`));
+    }
   } else {
     box.append(el('p', '', 'Any language. Everything stays on this computer.'));
     for (const t of ['Explain what this project does', 'Find and fix a bug in this project',
@@ -397,6 +449,7 @@ function draw(s) {
     : 'Installed.' + (s.studio.pictures ? '' : ' For realistic pictures, also install Blender from blender.org.'));
   $('studio').hidden = s.studio.ready && !s.studio.running; $('studio').disabled = s.studio.running;
   $('context').value = s.context;
+  drawMine(s, first);
   $('version').textContent = `Local Coder ${s.version}.` + (s.update ? ` Version ${s.update} is ready.` + (s.own_changes ? ' It replaces the changes that the bot made to itself, so it is only installed when you press the button.' : '') : '')
     + (s.restart ? ` Version ${s.restart} is installed. Restart to use it.` : '');
   $('restart').hidden = !s.restart; $('news').textContent = s.update || s.restart ? 'Update ready' : 'Updates'; $('news').classList.toggle('go', !!(s.update || s.restart));
@@ -468,8 +521,10 @@ async function follow() {
   }
 }
 let sending = false;
-async function send() {
-  const prompt = $('prompt').value.trim(), mine = files;
+const send = () => submit($('prompt').value.trim());
+async function submit(prompt) {
+  const mine = files, plan = planning;
+  $('menu').hidden = true;
   if (!prompt && !mine.length || busy || sending) return;
   sending = $('send').disabled = $('attach').disabled = true;
   $('prompt').value = ''; grow();
@@ -481,11 +536,74 @@ async function send() {
       if (!r.ok) throw Error(d.error || `${f.name} could not be added.`);
       f.path = d.path;
     }
-    await api('/api/chat', {prompt, files: mine.map(f => f.path)});
+    await api('/api/chat', {prompt, plan, files: mine.map(f => f.path)}); setPlan(false);
     files = files.filter(f => !mine.includes(f)); drawFiles();
   } catch (e) { $('prompt').value = prompt; grow(); status(''); fail(e); }
   sending = $('send').disabled = $('attach').disabled = false;
 }
+let planning = false;
+function setPlan(on) { planning = on; $('plan').setAttribute('aria-pressed', on); }
+$('plan').onclick = () => { setPlan(!planning); $('prompt').focus(); };
+
+// The list of commands that appears when you type /
+let picked = 0, menu = [];
+function drawMenu() {
+  const m = $('prompt').value.match(/^\/([\w-]*)$/);
+  menu = m ? (state.commands || []).filter(c => c.name.startsWith(m[1].toLowerCase())) : [];
+  $('menu').hidden = !menu.length; picked = Math.min(picked, Math.max(0, menu.length - 1));
+  $('menu').replaceChildren(...menu.map((c, i) => { const l = el('li'); l.setAttribute('role', 'option'); l.setAttribute('aria-selected', i === picked);
+    l.append(el('b', '', '/' + c.name), c.about); l.onmousedown = e => { e.preventDefault(); picked = i; pick(); }; return l; }));
+  $('menu').children[picked]?.scrollIntoView({block: 'nearest'});
+}
+function pick() { $('prompt').value = '/' + menu[picked].name + ' '; picked = 0; drawMenu(); grow(); $('prompt').focus(); }
+$('slash').onclick = () => { $('prompt').value = '/'; $('prompt').focus(); picked = 0; drawMenu(); };
+$('prompt').onblur = () => { $('menu').hidden = true; };
+
+// A colour that stays readable: darker on light, lighter on dark.
+const light = c => { const [r, g, b] = [1, 3, 5].map(i => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+function setColor() {
+  const root = document.documentElement.style, c = state.me?.color;
+  if (!c) { root.removeProperty('--accent'); root.removeProperty('--on'); return; }
+  const panel = dark() ? '#1c211e' : '#ffffff', to = dark() ? 255 : 0; let v = c;
+  for (let i = 0; i < 20 && contrast(v, panel) < 4.5; i++) v = '#' + [1, 3, 5].map(k => { const n = parseInt(v.slice(k, k + 2), 16); return Math.round(n + (to - n) * .1).toString(16).padStart(2, '0'); }).join('');
+  root.setProperty('--accent', v); root.setProperty('--on', contrast(v, '#ffffff') > contrast(v, '#000000') ? '#ffffff' : '#000000');
+}
+let title = 'Local Coder', noColor = false;
+function drawMine(s, first) {
+  title = s.me.name; $('name').textContent = title; if (!document.querySelector('.ask')) document.title = title;
+  setColor();
+  if (first || !$('settings').open) fillMine();
+  $('mycommands').replaceChildren(...s.commands.filter(c => c.text).map(c => { const d = el('div', 'models'), b = el('div', 'row'), e = el('button', '', 'Change'), x = el('button', '', 'Remove');
+    e.onclick = () => { $('cname').value = c.name; $('ctext').value = c.text; $('ctext').focus(); }; x.onclick = () => act(() => api('/api/commands', {name: c.name, text: ''}), 'Removed.');
+    const t = el('span'); t.append(el('code', '', '/' + c.name), ' ' + c.about); b.append(e, x); d.append(t, b); return d; }));
+  const g = s.engine;
+  $('engineinfo').textContent = g.text || (g.own ? 'The AI engine is built in. Everything runs on this computer.' : g.there ? 'Now uses the separate program Ollama. A built-in engine makes that unnecessary; your models are kept.' : 'There is no AI engine yet.');
+  $('engine').hidden = g.running || g.own && !g.old; $('engine').textContent = g.old ? 'Update the AI engine (1.8 GB)' : 'Use a built-in AI engine (1.8 GB)';
+  $('mstop').hidden = !g.running; $('mget').hidden = g.running; $('mname').placeholder = s.suggested + ' suits this computer';
+  $('modellist').replaceChildren(...s.sizes.map(m => { const d = el('div', 'models'), x = el('button', '', 'Remove'); x.disabled = g.running;
+    x.onclick = () => confirm(`Remove ${m.name} from this computer? You can download it again.`) && act(() => api('/api/models', {action: 'remove', name: m.name}), 'Removed.');
+    d.append(el('span', '', `${m.name}, ${m.gb} GB${m.name === s.model ? ' (in use)' : ''}`), x); return d; }));
+  $('allowinfo').textContent = s.allowed ? `${s.allowed} command${s.allowed > 1 ? 's' : ''}, chosen with "Always allow this here".` : 'None yet. When it asks to run a command, you can choose "Always allow this here".';
+  $('forget').hidden = !s.allowed;
+  if ($('hello')) { $('hello').remove(); if (!log.children.length) hello(); }
+}
+function fillMine() {
+  const m = state.me; if (!m) return;
+  $('mename').value = m.name; $('melength').value = m.length; $('meinstructions').value = m.instructions; noColor = !m.color;
+  $('mecolor').value = m.color || (dark() ? '#6cc497' : '#1f6f4a'); $('mecreative').value = m.creativity; $('mecreativeout').textContent = m.creativity + '%';
+}
+$('mecolor').oninput = () => { noColor = false; };
+$('nocolor').onclick = () => { noColor = true; $('mecolor').value = dark() ? '#6cc497' : '#1f6f4a'; saveMine(); };
+$('mecreative').oninput = () => { $('mecreativeout').textContent = $('mecreative').value + '%'; };
+const saveMine = () => act(() => change({me: {name: $('mename').value, color: noColor ? '' : $('mecolor').value, length: $('melength').value,
+  creativity: +$('mecreative').value, instructions: $('meinstructions').value}}).then(fillMine), 'Saved. It applies from your next prompt.');
+$('mesave').onclick = saveMine;
+$('csave').onclick = () => act(async () => { if (!$('ctext').value.trim()) throw Error('Fill in what the command says.'); await api('/api/commands', {name: $('cname').value, text: $('ctext').value}); $('cname').value = $('ctext').value = ''; }, 'Saved. Type / to use it.');
+$('mget').onclick = () => act(() => api('/api/models', {action: 'get', name: $('mname').value.trim() || state.suggested}), 'Downloading. You can keep working.');
+$('mstop').onclick = () => act(() => api('/api/models', {action: 'stop'}), 'Stopping. It goes on from there next time.');
+$('engine').onclick = () => act(() => api('/api/models', {action: 'engine'}), 'Downloading. You can keep working.');
+$('forget').onclick = () => act(() => change({allow: []}), 'It asks again from now on.');
 let files = [];      // attachments for the next prompt; they are only sent along with it
 function addFiles(list) {
   for (const f of list) if (f.size > 500e6) fail(Error(f.name + ' is too large. The most is 500 MB.')); else files = [...files, {name: f.name || 'picture.png', data: f}];
@@ -529,14 +647,19 @@ function grow() { const t = $('prompt'); t.style.height = 'auto'; t.style.height
 
 $('form').onsubmit = e => { e.preventDefault(); send(); };
 let warmed = 0;
-$('prompt').oninput = () => { grow();   // load the model while you are still typing
+$('prompt').oninput = () => { grow(); drawMenu();   // load the model while you are still typing
   if (Date.now() - warmed > 300000) { warmed = Date.now(); api('/api/warm', {}).catch(() => {}); } };
-$('prompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+$('prompt').onkeydown = e => {
+  if (!$('menu').hidden) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); picked = (picked + (e.key === 'ArrowDown' ? 1 : -1) + menu.length) % menu.length; return drawMenu(); }
+    if (e.key === 'Escape') { $('menu').hidden = true; return; }
+    if (e.key === 'Tab' || e.key === 'Enter' && !e.shiftKey && $('prompt').value !== '/' + menu[picked].name) { e.preventDefault(); return pick(); }
+  } if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
 function setTheme(t) {
   theme = t; try { localStorage.setItem('theme', t); } catch (e) {}
   drawTheme();
 }
-function drawTheme() { paint(); $('theme').textContent = dark() ? 'Light mode' : 'Dark mode'; $('look').value = theme; }
+function drawTheme() { paint(); setColor(); $('theme').textContent = dark() ? 'Light mode' : 'Dark mode'; $('look').value = theme; }
 $('theme').onclick = () => setTheme(dark() ? 'light' : 'dark');
 $('look').onchange = e => setTheme(e.target.value);
 night.onchange = drawTheme; drawTheme();

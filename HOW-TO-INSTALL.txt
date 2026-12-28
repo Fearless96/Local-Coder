@@ -5,6 +5,8 @@ YOU NEED
   - Windows 10 or 11, 64-bit
   - About 25 GB of free disk space
   - Internet while installing. After that it works offline.
+  - No other programs. Local Coder brings its own private Python and AI
+    engine, in its own folder. (Its page opens in Edge, part of Windows.)
   Made for: 32 GB memory, Ryzen 7 5800X, RTX 4090. A smaller PC gets a
   smaller AI model.
 
@@ -19,15 +21,12 @@ INSTALL
      from a source you trust: click "More info", then "Run anyway".
 
   3. Click Next and choose what you want:
-       Use less graphics memory   recommended
        3D studio                  3D models, STL, landscapes, physics (1.5 GB)
-       AI model for this PC       needed to work, unless you already have
-                                  one in Ollama (up to 18 GB)
+       AI model for this PC       needed to work (up to 18 GB). Models that
+                                  you already have in Ollama are used.
 
-  4. Click Install. Everything happens in this one window. In the
-     background it also installs what the bot needs, if it is missing:
-     Python, and Ollama, the engine that runs the AI model.
-     - Say yes if Windows asks for permission.
+  4. Click Install. Everything happens in this one window. It downloads
+     the AI engine (1.8 GB) and the parts you chose.
      - The AI model is a big download. How long it takes depends on your
        internet.
 
@@ -46,15 +45,7 @@ USE
 
 
 IF SOMETHING GOES WRONG
-  "winget is missing", or the AI engine could not be installed
-      Install these two yourself, then run the setup again:
-        Python 3.13   https://www.python.org/downloads/
-        Ollama        https://ollama.com/download
-
-  Python or Ollama was installed but "not found"
-      Restart the PC and run the setup again.
-
-  The AI model did not download
+  Python, the AI engine or the AI model did not download
       Run the setup again. It goes on where it stopped.
 
   "Out of memory", or very slow answers
@@ -82,11 +73,19 @@ UPDATE
 
 REMOVE
   Windows Settings > Apps > Local Coder > Uninstall. It asks whether to keep
-  your settings. Your projects stay. Python and Ollama are separate programs
-  in the same list. AI models take the most space; before you remove Ollama,
-  delete them with:  ollama list   and   ollama rm NAME
+  your settings and AI models. Your projects stay.
+  AI models take the most space. You can also remove them one by one in
+  Settings, under "AI models".
+
+
+IF YOU USED AN EARLIER VERSION
+  Versions before 1.6 installed Python and Ollama as separate programs.
+  Local Coder no longer needs them. If you don't use them for anything else,
+  you can remove both in Windows Settings > Apps after this setup. Your
+  models keep working in Local Coder. First see in Settings, under "AI
+  models", that it says "The AI engine is built in".
 
 
 LINUX OR MAC
-  Install Python and Ollama from the addresses above, then run
-  ./install.sh in the folder "local-coder".
+  Install Python 3.9 or newer, then run ./install.sh in the folder
+  "local-coder". The page then offers to download the AI engine.

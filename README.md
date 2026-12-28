@@ -1,9 +1,9 @@
 # Local Coder
 
 A private AI coding agent that runs on your own computer. You type a prompt; it reads your
-project, writes and edits files, runs the code and fixes errors. The AI model runs locally
-through [Ollama](https://ollama.com). It works without internet; when there is internet, it
-keeps itself current.
+project, writes and edits files, runs the code and fixes errors. The AI model runs locally, in an
+engine that comes along. No other programs or accounts are needed. It works without internet; when
+there is internet, it keeps itself current, unless you switch that off.
 
 ## Install
 
@@ -11,18 +11,20 @@ keeps itself current.
 Without the setup program, `install.bat` does the same with questions in a text window. To build
 the setup program yourself, run `makensis setup.nsi` in `setup` ([NSIS](https://nsis.sourceforge.io)).
 
-**Linux and Mac:** install [Python 3.9+](https://www.python.org/downloads/) and
-[Ollama](https://ollama.com/download), then run `./install.sh`. To remove: `./install.sh --uninstall`.
+**Linux and Mac:** install [Python 3.9+](https://www.python.org/downloads/) and run `./install.sh`. The
+page then offers to download the AI engine. To remove: `./install.sh --uninstall`.
 
 To update, press **Updates** at the top of the page, or run the installer of the newer version. It turns
 an older copy that is still running off first. Your settings stay.
 
-**Models.** With an RTX 4090 and 32 GB of memory:
+**What is private to Local Coder.** On Windows, its own Python and its own AI engine
+([Ollama](https://ollama.com), without its app) are plain files in `.local-coder\runtime` in your user folder.
+They don't start with Windows and stop when you turn Local Coder off. An installed Ollama is not touched;
+the models you have there are shared without taking up space twice, if they are on the same drive.
 
-    ollama pull qwen3.6:27b          best quality (18 GB)
-    ollama pull qwen3-coder:30b      optional, faster (19 GB)
-
-Switch between them at the top of the page.
+**Models.** Download and remove them in Settings, under **AI models**. With an RTX 4090 and 32 GB of memory:
+`qwen3.6:27b` for the best quality (18 GB); `qwen3-coder:30b` is optional and faster (19 GB). Switch between
+them at the top of the page.
 
 ## Use
 
@@ -41,6 +43,21 @@ running is finished first. Choosing another project folder needs **Stop**.
 
 **Turn off** stops the program, its plug-ins and any running task, and takes the model off
 the graphics card. The model also leaves the card by itself after 10 minutes without use.
+
+## Make it yours
+
+In Settings, under **Make it yours**: its name, colour, how long answers are, how creative it is, and in your
+own words how it should work. This steers the AI model; it does not train a new one.
+
+- **LOCAL.md** in a project holds what it must know there: how to build and test, and the style. `/init`
+  writes one. `AGENTS.md` and `CLAUDE.md` work too.
+- **Commands** start with `/`. Built in: `/init`, `/plan`, `/review`, `/test`, `/explain`, `/commit`, `/compact`,
+  `/clear` and `/help`. Add your own in Settings; they are text files in `.local-coder/commands`.
+- **Plan first** lets it look and make a plan. Nothing is changed or run until you press **Carry out this plan**.
+- For longer work it shows a **task list**, and it can send a **helper** with a memory of its own to look
+  things up, which keeps the main chat short. A helper can only read.
+- **Always allow this here** stops it asking about one exact command in one project folder. Risky commands
+  still ask.
 
 ## Graphics card and processor
 
@@ -118,7 +135,7 @@ with two-step sign-in.
 Once a day, when online and idle, it fetches the newest versions of common languages and
 frameworks, and the newest build of the model you use. It also sees which versions are
 installed on your computer, and can look up libraries and, with your OK, read documentation.
-A model can't learn by itself: when a better one appears, pull it with Ollama and pick it.
+A model can't learn by itself: when a better one appears, download it in Settings and pick it.
 Switch off "Use the internet" to stay fully offline.
 
 ## Plug-ins
@@ -189,5 +206,5 @@ Tests of the 3D studio run only when it is installed.
 `vendor/pypdf` and `vendor/typing_extensions` read PDF files (BSD and PSF licence, inside each file).
 `vendor/three.js` is [three.js](https://threejs.org) (MIT licence, included). The 3D studio
 downloads NumPy, SciPy, trimesh, Manifold, MuJoCo and Blender, each under its own open licence.
-The Windows setup also installs [Python](https://www.python.org) (PSF licence) and
-[Ollama](https://ollama.com) (MIT licence) if they are missing.
+The Windows setup also downloads [Python](https://www.python.org) (PSF licence) and the engine of
+[Ollama](https://github.com/ollama/ollama) (MIT licence), each in a fixed version with a checked checksum.
