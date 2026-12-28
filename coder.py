@@ -450,6 +450,7 @@ class Agent:
         self.messages = []       # what the model sees (without the system prompt)
         self.summary = ""        # what happened before that, once a chat gets very long
         self.dropped = []        # messages that still have to go into the summary
+        self.grow = 1            # makes the window larger when a step does not fit
         self.no_tools = set()    # models found to lack native tool support
         self.known = {}          # model -> what Ollama.about() says
         self.cancel = threading.Event()
@@ -460,13 +461,13 @@ class Agent:
         self.extra = {}
 
     def reset(self):
-        self.messages, self.summary, self.dropped = [], "", []
+        self.messages, self.summary, self.dropped, self.grow = [], "", [], 1
 
     def window(self):
         """How many tokens the model keeps in mind word for word."""
         want, most = self.config["context"], self.about()[2]
         size = most or self.ctx if want == "max" else want or self.ctx
-        return min(size, most) if most else size
+        return min(size * self.grow, most or max(size, CONTEXTS[3]))
 
     def about(self):
         if self.model not in self.known:
@@ -694,18 +695,32 @@ class Agent:
         self.messages.append({"role": "user", "content": prompt})
         try:
             self.begin()
-            done, broken, cut = [], 0, 0
+            done, broken, cut, may_grow = [], 0, 0, True
             while True:                              # as many steps as it takes
-                text, calls, reason = self.ask_model(show)
-                if not calls and reason == "length" and cut < 3:
+                try:
+                    text, calls, reason = self.ask_model(show)
+                except ModelError:
+                    if self.grow == 1 or not may_grow:
+                        raise
+                    self.grow, may_grow = 1, False   # probably too large for this computer
+                    show({"type": "status", "text": "Going on with the normal memory size"})
+                    continue
+                if not calls and reason == "length" and cut < 6:
                     cut += 1                         # most likely one huge file in a single step
+                    size = self.window()
+                    if may_grow:
+                        self.grow *= 2
+                        if self.window() > size:
+                            show({"type": "status", "text": f"Going on with more memory: {self.window():,} tokens"})
+                        else:
+                            self.grow //= 2          # already as much as the model can
                     self.messages += [{"role": "assistant", "content": text or "[too long]"},
                                       {"role": "user", "note": True, "content":
                                        "That was too long for one step, so nothing was done with it. "
                                        "Continue in smaller steps: write a long file in parts of at "
                                        "most 200 lines, using write_file and then append."}]
                     continue
-                if not text and not calls:
+                if not text and not calls and reason != "length":
                     raise ModelError("The model gave an empty answer. Try rephrasing.")
                 native = not self.text_mode()
                 msg = {"role": "assistant", "content": text}
@@ -723,7 +738,10 @@ class Agent:
                                           "done. Write it again as valid JSON."})
                     continue
                 if not calls:
-                    if reason in ("length", "circles"):
+                    if reason == "length":
+                        show({"type": "error", "text": "Stopped: this step stays too long for the model, also "
+                              "in parts and with more memory. Ask for a smaller part, or pick another model."})
+                    if reason == "circles":
                         show({"type": "error", "text": "Stopped: the model kept repeating itself. "
                               "Try rephrasing, or a larger model."})
                     return
@@ -735,6 +753,7 @@ class Agent:
                         {"role": "tool", "tool_name": name, "content": result} if native else
                         {"role": "user", "note": True,
                          "content": f"<tool_response>\n{result}\n</tool_response>"})
+                    cut = 0
                     done.append(hash(json.dumps([name, args, result], sort_keys=True)))
                 # The same one, two or three steps, three times in a row, with the same results?
                 if any(len(done) >= 3 * n and done[-n:] == done[-2 * n:-n] == done[-3 * n:-2 * n]

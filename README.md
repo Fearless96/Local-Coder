@@ -62,6 +62,9 @@ Under Settings you choose how much it may use, and see the current load:
 - There is no limit on tokens, the length of an answer or the number of steps. An answer that fills
   the model's memory is continued by itself. When a chat gets very long, its oldest part is
   summarised, so details from it can get lost; the files in your project are always read fresh.
+- If a single step does not fit, such as one very long file, it goes on by itself: in smaller parts,
+  and with a memory that doubles up to what the model can do. That is slower, and lasts until you
+  start a new chat.
 - Every AI model has a limit to what it can keep in mind word for word. On a 24 GB card that is set
   to 32,768 tokens. Settings has larger sizes, up to what the model can do; they are slower as soon
   as they no longer fit on the graphics card.

@@ -65,6 +65,8 @@ class FakeOllama(ThreadingHTTPServer):
                     return self.send(400, {"error": "fake does not support tools"})
                 outer.requests.append(body)
                 msg = outer.script.pop(0)
+                if msg == "too big":
+                    return self.send(500, {"error": "model requires more system memory"})
                 if msg == "slow":
                     time.sleep(5)
                     return
@@ -246,6 +248,25 @@ class AgentTests(Base):
                        call("write_file", path="a", content="2\n", append=True), {"content": "ok"})
         self.assertIn("smaller steps", self.fake.requests[1]["messages"][-1]["content"])
         self.assertEqual((self.root / "a").read_text(), "1\n2\n")
+
+    def test_window_grows_when_a_step_does_not_fit(self):
+        long = {"content": "", "reason": "length"}
+        self.run_agent(*[dict(long) for _ in range(5)], {"content": "ok"})
+        sizes = [r["options"]["num_ctx"] for r in self.fake.requests]
+        self.assertEqual(sizes, [8192, 16384, 32768, 65536, 100000, 100000])     # the most this model can
+        self.assertEqual(self.agent.messages[-1]["content"], "ok")
+        self.agent.reset()
+        self.run_agent({"content": "ok"})
+        self.assertEqual(self.fake.requests[-1]["options"]["num_ctx"], 8192)
+        self.run_agent(*[m for i in range(10) for m in (dict(long), call("search", pattern=f"p{i}"))], {"content": "end"})
+        self.assertEqual(self.agent.messages[-1]["content"], "end")             # a long task goes on
+        self.run_agent(*[dict(long) for _ in range(9)])
+        self.assertIn("stays too long", self.events[-1]["text"])
+
+    def test_window_shrinks_again_if_it_does_not_load(self):
+        self.run_agent({"content": "", "reason": "length"}, "too big", {"content": "ok"})
+        self.assertEqual([r["options"]["num_ctx"] for r in self.fake.requests], [8192, 16384, 8192])
+        self.assertEqual(self.agent.messages[-1]["content"], "ok")
 
     def test_going_in_circles_is_stopped(self):
         self.run_agent(*[call("search", pattern=p) for p in "abababab"])
