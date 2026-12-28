@@ -34,6 +34,10 @@ Start it from the Start menu or desktop; projects go in Documents\Local Coder. O
 The page opens at http://127.0.0.1:8765. Everything below is under **Settings**.
 The conversation is kept in memory only and is gone after you turn the program off.
 
+**Pause** halts the work so that you can change the model or the settings, or free the graphics
+card for something else. **Resume** goes on where it was, with the new settings. A command that is
+running is finished first. Choosing another project folder needs **Stop**.
+
 **Turn off** stops the program, its plug-ins and any running task, and takes the model off
 the graphics card. The model also leaves the card by itself after 10 minutes without use.
 

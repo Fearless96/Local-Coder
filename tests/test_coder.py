@@ -38,6 +38,7 @@ class FakeOllama(ThreadingHTTPServer):
     def __init__(self):
         self.script, self.requests, self.tools_ok = [], [], True
         self.other, self.caps = [], []
+        self.enough, self.left = threading.Event(), threading.Event()
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -66,6 +67,14 @@ class FakeOllama(ThreadingHTTPServer):
                 msg = outer.script.pop(0)
                 if msg == "slow":
                     time.sleep(5)
+                    return
+                if msg == "endless":
+                    try:
+                        self.send(200, {"message": {"content": "Once upon "}})
+                        while not outer.enough.wait(0.05):
+                            self.wfile.write(b'{"message": {}}\n')
+                    except OSError:
+                        outer.left.set()
                     return
                 self.send(200, {"message": msg}, {"message": {}, "done": True,
                                                   "done_reason": msg.pop("reason", "stop")})
@@ -640,6 +649,59 @@ class WebTests(Base):
         self.assertEqual(get("a.stl", {"X-Local-Coder": "0"}), 403)
         for page in ("/view?file=a.stl", "/vendor/three.js"):
             self.assertEqual(self.req("GET", page, headers={"X-Local-Coder": "0"}).status, 200)
+
+    def wait_for(self, test):
+        for _ in range(100):
+            if test():
+                return
+            time.sleep(.05)
+        self.fail("took too long")
+
+    def post(self, path, **body):
+        return self.req("POST", path, body).status
+
+    def test_pause_change_settings_and_resume(self):
+        self.addCleanup(self.fake.enough.set)
+        self.assertEqual(self.post("/api/pause", on=True), 400)         # nothing to pause
+        self.fake.script[:] = ["endless", {"content": "a time."}]
+        self.post("/api/chat", prompt="go")
+        self.events_until("text")
+        self.assertEqual(self.post("/api/settings", context=65536), 400)
+        self.assertEqual(self.post("/api/pause", on=True), 200)
+        self.wait_for(lambda: self.agent.paused)
+        self.assertTrue(self.fake.left.wait(5))                         # the graphics card is idle
+        self.assertEqual(self.post("/api/settings", context=65536, model="other:1b", auto_edit=True), 200)
+        self.assertEqual(self.post("/api/settings", folder=str(self.root.parent)), 400)
+        self.assertEqual(self.post("/api/new"), 400)
+        self.assertTrue(json.loads(self.req("GET", "/api/state").read())["busy"])
+        self.assertEqual(self.post("/api/pause", on=False), 200)
+        self.wait_for(lambda: not self.app.busy.locked())
+        last = self.fake.requests[-1]
+        self.assertEqual((last["model"], last["options"]["num_ctx"]), ("other:1b", 65536))
+        self.assertEqual(self.agent.messages[-1]["content"], "Once upon a time.")
+
+    def test_pause_at_question_and_stop(self):
+        self.fake.script[:] = [call("write_file", path="a", content="hi"), {"content": "Done."}]
+        self.post("/api/chat", prompt="go")
+        ask = self.events_until("approve")[-1]
+        self.post("/api/pause", on=True)
+        self.wait_for(lambda: self.agent.paused)
+        self.assertEqual(self.post("/api/settings", think=True), 200)
+        self.post("/api/approve", id=ask["id"], yes=True)
+        time.sleep(.5)
+        self.assertFalse((self.root / "a").exists())                    # waits for Resume
+        self.post("/api/pause", on=False)
+        self.wait_for(lambda: not self.app.busy.locked())
+        self.assertEqual((self.root / "a").read_text(), "hi")
+        self.fake.script[:] = ["endless"]
+        self.addCleanup(self.fake.enough.set)
+        self.post("/api/chat", prompt="go")
+        self.wait_for(lambda: len(self.fake.requests) == 3)
+        self.post("/api/pause", on=True)
+        self.wait_for(lambda: self.agent.paused)
+        self.post("/api/stop")                                          # Stop also works while paused
+        self.wait_for(lambda: not self.app.busy.locked())
+        self.assertFalse(self.agent.paused)
 
     def test_bad_folder(self):
         r = self.req("POST", "/api/settings", {"folder": str(self.root / "nope")})

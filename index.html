@@ -87,6 +87,7 @@ dialog textarea{width:100%;font:13px ui-monospace,monospace}
 <form id="form"><div>
   <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="What should I build or fix?" autofocus></textarea>
   <button class="go" id="send">Send</button>
+  <button type="button" id="pause" hidden>Pause</button>
   <button type="button" id="stop" hidden>Stop</button>
 </div></form>
 
@@ -225,6 +226,7 @@ function show(ev) {
   if (ev.type === 'hello') { run = ev.run; if (ev.fresh) { log.replaceChildren(); live = null; setBusy(false); hello(); refresh(); } return; }
   if (ev.type === 'reset') { log.replaceChildren(); live = null; hello(); refresh(); return; }
   if (ev.type === 'busy') { setBusy(ev.on); if (ev.note) $('status').textContent = ev.note; if (!ev.on) refresh(); return; }
+  if (ev.type === 'paused') { setPaused(ev.on, ev.soon); return; }
   if (ev.type === 'answered') { document.getElementById('ask-' + ev.id)?.remove(); document.title = 'Local Coder'; return; }
   if (ev.type === 'changed') { refresh(); return; }
   if (ev.type === 'user') { $('hello')?.remove(); live = null; log.append(el('div', 'user', ev.text)); status('Thinking…'); }
@@ -278,11 +280,20 @@ let statusText = '', since = 0;
 function status(t) { if (t !== statusText) { if (t.split(' ')[0] !== statusText.split(' ')[0]) since = Date.now(); statusText = t; tick(); } }
 function tick() {   // show that a slow model is still busy
   const s = Math.round((Date.now() - since) / 1000);
-  if ($('status')) $('status').textContent = statusText + (statusText && s > 2 && !document.querySelector('.ask') ? `  ${s}s` : '');
+  if ($('status')) $('status').textContent = statusText + (statusText && s > 2 && !paused && !document.querySelector('.ask') ? `  ${s}s` : '');
 }
 setInterval(tick, 1000);
+let paused = false;
+function setPaused(on, soon) {   // while paused, the model and the settings can be changed
+  const was = paused || $('pause').disabled;
+  paused = on; $('pause').disabled = !!soon; $('pause').textContent = on ? 'Resume' : 'Pause'; $('pause').classList.toggle('go', on);
+  $('model').disabled = busy && !on;
+  if (soon) status('Pausing after this step…');
+  else if (on) status('Paused. You can change settings now');
+  else if (busy && was) status(document.querySelector('.ask') ? 'Waiting for your answer' : 'Thinking…');
+}
 function setBusy(b) {
-  busy = b; $('send').hidden = b; $('stop').hidden = !b;
+  busy = b; $('send').hidden = b; $('stop').hidden = $('pause').hidden = !b; setPaused(false);
   for (const id of ['folder', 'model', 'new']) $(id).disabled = b;
   if (!b) { live = null; status(''); document.querySelectorAll('.ask').forEach(e => e.remove()); }
 }
@@ -398,6 +409,7 @@ let warmed = 0;
 $('prompt').oninput = () => { grow();   // load the model while you are still typing
   if (Date.now() - warmed > 300000) { warmed = Date.now(); api('/api/warm', {}).catch(() => {}); } };
 $('prompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+$('pause').onclick = () => api('/api/pause', {on: !paused}).catch(fail);
 $('stop').onclick = () => api('/api/stop', {}).catch(fail);
 $('new').onclick = () => api('/api/new', {}).catch(fail);
 $('folder').onchange = e => change({folder: e.target.value}).catch(fail);

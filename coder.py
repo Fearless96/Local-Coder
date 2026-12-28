@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -47,6 +48,10 @@ TOOLCHAINS = ["python3", "python", "node", "deno", "bun", "tsc", "gcc", "g++",
 # Settings for Ollama that save graphics memory. Applied when we start it, or with --tune.
 TUNING = {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0",
           "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1"}
+
+
+class Paused(Exception):
+    pass
 
 
 class ModelError(Exception):
@@ -134,9 +139,14 @@ class Ollama:
         except ModelError:
             return False
 
-    def chat(self, body, cancel):
-        """Yield streamed chunks. Setting `cancel` stops it, even mid-read."""
-        box, ready = {}, threading.Event()
+    def chat(self, body, cancel, hold=None):
+        """Yield streamed chunks. Setting `cancel` or `hold` ends it, with Cancelled or Paused."""
+        box, ready, gone = {}, threading.Event(), threading.Event()
+
+        def check():
+            if cancel.is_set() or hold and hold.is_set():
+                gone.set()
+                raise Cancelled if cancel.is_set() else Paused
 
         def connect():
             try:
@@ -144,21 +154,19 @@ class Ollama:
             except Exception as e:
                 box["e"] = e
             ready.set()
-            if cancel.is_set() and "r" in box:
+            if gone.is_set() and "r" in box:
                 box["r"].close()
 
         # Loading a model can take minutes, so connect off-thread to stay cancellable.
         threading.Thread(target=connect, daemon=True).start()
         while not ready.wait(0.2):
-            if cancel.is_set():
-                raise Cancelled
+            check()
         if "e" in box:
             raise box["e"]
         with box["r"] as r:
             try:
                 for line in r:
-                    if cancel.is_set():
-                        raise Cancelled
+                    check()
                     if line.strip():
                         chunk = json.loads(line)
                         if chunk.get("error"):
@@ -418,6 +426,9 @@ class Agent:
         self.no_tools = set()    # models found to lack native tool support
         self.known = {}          # model -> what Ollama.about() says
         self.cancel = threading.Event()
+        self.hold = threading.Event()        # set = please pause
+        self.paused = False                  # really waiting now, so settings may change
+        self.gate = threading.Lock()         # held while they do
         self.installed = None
         self.extra = {}
 
@@ -547,12 +558,32 @@ class Agent:
         self.dropped = []
         self.summary = clip(new.strip(), 4000) or self.summary
 
+    def pause_here(self, emit):
+        """If asked to pause: wait until resumed, and take over any changed settings."""
+        if not self.hold.is_set():
+            return False
+        self.paused = True
+        emit({"type": "paused", "on": True})
+        while self.hold.is_set() and not self.cancel.wait(0.2):
+            pass
+        with self.gate:                              # let a change that is being made finish
+            self.paused = False
+        emit({"type": "paused", "on": False})
+        if self.cancel.is_set():
+            raise Cancelled
+        self.begin()
+        return True
+
     def ask_model(self, emit):
         """One answer, however long. An answer that fills the window is continued in a new round."""
         text, shown, think, rounds = "", 0, self.config["think"] is True, 0
         while True:
+            if self.pause_here(emit):
+                think = self.config["think"] is True
             before = len(text)
             text, shown, calls, reason = self.one_round(emit, text, shown, think)
+            if reason == "paused" and not calls:
+                continue                             # and later go on where it was
             rounds += 1
             if calls or reason != "length":
                 break
@@ -589,7 +620,7 @@ class Agent:
         if self.about()[0]:
             body["think"] = think
         calls, chunk = [], {}
-        stream = self.ollama.chat(body, self.cancel)
+        stream = self.ollama.chat(body, self.cancel, self.hold)
         try:
             for chunk in stream:
                 msg = chunk.get("message") or {}
@@ -613,6 +644,8 @@ class Agent:
                 # One call at a time: stop here, so the model sees the real result.
                 if start and "}" in piece and find_text_calls(text, self.names)[0]:
                     break
+        except Paused:
+            chunk = {"done_reason": "paused"}
         except ModelError as e:
             if native and "does not support tools" in str(e):
                 self.no_tools.add(self.model)
@@ -628,6 +661,7 @@ class Agent:
     def run(self, prompt, emit, approve):
         """Handle one prompt. emit(event) shows progress; approve(request) -> bool."""
         self.cancel.clear()
+        self.hold.clear()
         self.speed, show = 0, emit
         show({"type": "user", "text": prompt})
         self.messages.append({"role": "user", "content": prompt})
@@ -833,7 +867,32 @@ class App:
     def take(self):
         # Never swap the folder or model underneath a running task.
         if self.closing.is_set() or not self.busy.acquire(blocking=False):
-            raise ToolError("Still working. Wait until it is done, or press Stop.")
+            raise ToolError("Still working. Press Pause to change settings, or Stop for anything else.")
+
+    @contextmanager
+    def changing(self):
+        """For changing settings: when nothing runs, or while paused. Tells whether it is paused."""
+        with self.agent.gate:
+            if self.agent.paused:
+                yield True
+                return
+        self.take()
+        try:
+            yield False
+        finally:
+            self.busy.release()
+
+    def pause(self, on):
+        if on and not self.busy.locked():
+            raise ToolError("Nothing is running.")
+        if on:
+            self.agent.hold.set()
+            if not self.agent.paused:
+                self.emit({"type": "paused", "on": False, "soon": True})
+        else:
+            self.agent.hold.clear()
+            if not self.agent.paused:
+                self.emit({"type": "paused", "on": False})
 
     def work(self, prompt):
         self.emit({"type": "busy", "on": True})
@@ -857,7 +916,7 @@ class App:
         wait = self.pending = {"id": uuid.uuid4().hex, "event": threading.Event(), "answer": False}
         self.emit(dict(request, type="approve", id=wait["id"]))
         while not wait["event"].wait(0.3) and not self.agent.cancel.is_set():
-            pass
+            self.agent.pause_here(self.emit)
         self.pending = None
         self.emit({"type": "answered", "id": wait["id"]})
         return wait["answer"]
@@ -873,7 +932,7 @@ class App:
         if a.model not in models and models and not self.busy.locked():
             a.model = pick_model(models)
         return {"models": models, "model": a.model, "folder": str(a.ws.root), "error": error,
-                "busy": self.busy.locked(), "suggested": hardware_profile()[0], "home": str(HOME),
+                "busy": self.busy.locked(), "paused": a.paused, "suggested": hardware_profile()[0], "home": str(HOME),
                 **{k: c[k] for k in ("online", "adult", "think", "auto_edit", "folders", "remote")},
                 "has_password": bool(c.get("password")), "plugins": self.plugins.status(),
                 "address": f"https://{self.access.host}" if self.access.host else "",
@@ -888,12 +947,13 @@ class App:
     def settings(self, body):
         """Returns a new session token if remote access was just switched on."""
         a, token = self.agent, None
-        self.take()
-        try:
+        with self.changing() as paused:
             folders = body.get("folders", self.config["folders"])
             if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
                 raise ToolError("folders must be a list of paths.")
             ws = Workspace(str(body.get("folder", a.ws.root)), folders)
+            if paused and ws.root != a.ws.root:
+                raise ToolError("Press Stop first to choose another project folder.")
             changes = {k: body[k] is True for k in ("online", "adult", "think", "auto_edit", "auto_update")
                        if k in body}
             if "folders" in body:
@@ -925,8 +985,6 @@ class App:
             a.ws = ws
             if moved:
                 self.clear()
-        finally:
-            self.busy.release()
         self.emit({"type": "changed"})
         return token
 
@@ -945,8 +1003,7 @@ class App:
         name, conf = str(body.get("name", "")).strip(), self.plugins.conf()
         if not re.fullmatch(r"[\w .-]{1,40}", name):
             raise ToolError("Give the plug-in a short, simple name.")
-        self.take()
-        try:
+        with self.changing():
             if body.get("remove"):
                 conf.pop(name, None)
             elif body.get("command"):
@@ -961,8 +1018,6 @@ class App:
                 raise ToolError("Give the command that starts the plug-in.")
             self.plugins.save(conf)
             self.plugins.load()
-        finally:
-            self.busy.release()
         self.emit({"type": "changed"})
         if body.get("command") and self.plugins.errors.get(name):
             raise ToolError(f"Added, but it does not start: {self.plugins.errors[name]}")
@@ -1118,6 +1173,8 @@ class Handler(BaseHTTPRequestHandler):
             app.start(prompt)
         elif path == "/api/stop":
             app.agent.cancel.set()
+        elif path == "/api/pause":
+            app.pause(body.get("on") is True)
         elif path == "/api/approve":
             wait = app.pending
             if not wait or wait["id"] != body.get("id"):
