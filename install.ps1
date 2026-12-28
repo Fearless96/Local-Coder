@@ -28,8 +28,9 @@ function Refresh-Path {
 function Find-Python {
     # 3.13 first: Blender's package for realistic pictures needs exactly that version.
     if (Get-Command py -ErrorAction SilentlyContinue) {
+        # No double quotes in the Python code: Windows PowerShell drops them.
         foreach ($version in '-3.13', '-3') {
-            $found = try { & py $version -c 'import sys; print(sys.executable if sys.version_info >= (3, 9) else "")' 2>$null } catch { $null }
+            $found = try { & py $version -c 'import sys; print(sys.executable * (sys.version_info >= (3, 9)))' 2>$null } catch { $null }
             if ($LASTEXITCODE -eq 0 -and $found) { return [string]$found }
         }
     }
@@ -77,7 +78,7 @@ if ($setup) {
 }
 $python = Find-Python
 if (-not $python) {
-    Install-Program 'Python.Python.3.13' 'Python'
+    Install-Program 'Python.Python.3.13' 'Python' 'Python' @('--override', '/quiet InstallAllUsers=0 Include_launcher=0 Include_test=0 Shortcuts=0')
     $python = Find-Python
     if (-not $python) { throw 'Python was installed but not found. Restart the PC and run this again.' }
 }

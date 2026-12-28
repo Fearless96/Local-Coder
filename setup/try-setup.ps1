@@ -15,6 +15,8 @@ $work = Join-Path $env:RUNNER_TEMP 'try'
 New-Item $work -ItemType Directory -Force | Out-Null
 if ($Real) {
     $env:LOCAL_CODER_MODEL = 'qwen2.5:0.5b'
+    # Hide the Python that this test machine has, to try a computer without it.
+    Get-Command py -All -ErrorAction SilentlyContinue | ForEach-Object { Rename-Item $_.Source 'py-hidden.exe' }
     Check 'Ollama is not here yet' (-not (Get-Command ollama -ErrorAction SilentlyContinue))
 } else {
     Set-Content "$work\ollama.cmd" '@exit 0' -Encoding ascii
@@ -57,6 +59,8 @@ $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalCoder'
 Check 'program files' (Test-Path "$app\coder.py")
 Check 'Start menu shortcut' (Test-Path $menu)
 Check 'listed in Windows Settings' (Test-Path $entry)
+if ($Real) { Check 'Python was installed' (Test-Path "$env:LOCALAPPDATA\Programs\Python\Python313\python.exe") }
+else { Check 'the Python that was there is used' (-not (Test-Path "$env:LOCALAPPDATA\Programs\Python\Python313")) }
 Check '3D studio' (Test-Path "$HOME\.local-coder\studio\ready")
 Check 'Blender for pictures' (Test-Path "$HOME\.local-coder\studio\bpy")
 Check 'graphics memory setting' ([Environment]::GetEnvironmentVariable('OLLAMA_FLASH_ATTENTION', 'User') -eq '1')
