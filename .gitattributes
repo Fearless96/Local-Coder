@@ -1,0 +1,4 @@
+*.bat -text
+HOW-TO-INSTALL.txt -text
+*.sh eol=lf
+vendor/** -text linguist-vendored

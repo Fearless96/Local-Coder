@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D view</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#23282b;color:#fff;font:14px/1.45 system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+#bar{position:fixed;left:12px;bottom:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none}
+#bar>*{pointer-events:auto}
+button,input[type=range]{font:inherit}
+button{background:#000a;color:#fff;border:1px solid #fff5;border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:#fff}:focus-visible{outline:2px solid #fff}
+#text{background:#000a;border-radius:6px;padding:6px 12px}
+#time{flex:1;min-width:120px;max-width:420px}
+#error{position:fixed;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="error">Loading…</div>
+<div id="bar"><span id="text" hidden></span><button id="play" hidden>Pause</button>
+<input type="range" id="time" min="0" max="1000" value="0" aria-label="Time" hidden>
+<button id="save" hidden>Download</button></div>
+<script type="module">
+import * as T from '/vendor/three.js';
+const $ = id => document.getElementById(id), file = new URLSearchParams(location.search).get('file') || '';
+const get = async path => {
+  const r = await fetch('/api/file?path=' + encodeURIComponent(path), {headers: {'X-Local-Coder': '1'}});
+  if (!r.ok) throw Error((await r.json()).error || 'Could not load the file.');
+  return r;
+};
+const say = t => { $('text').hidden = !t; $('text').textContent = t; };
+let renderer, scene = new T.Scene(), camera = new T.PerspectiveCamera(50, 1, .01, 1000), step = () => {};
+function start() {
+  renderer = new T.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFShadowMap;
+  document.body.prepend(renderer.domElement);
+  const fit = () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); };
+  addEventListener('resize', fit); fit();
+}
+function go() {
+  $('error').hidden = true; let last = performance.now();
+  renderer.setAnimationLoop(now => { const dt = Math.max(Math.min((now - last) / 1000, .1), 0); last = now; step(dt, now / 1000); renderer.render(scene, camera); });
+  document.body.dataset.ready = '1';
+}
+function download(name, data) {
+  $('save').hidden = false;
+  $('save').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = name.split('/').pop(); a.click(); };
+}
+
+function stl(buf) {
+  const v = new DataView(buf), n = v.getUint32(80, true);
+  if (buf.byteLength !== 84 + 50 * n) throw Error('This is not a binary STL file.');
+  const p = new Float32Array(n * 9);
+  for (let i = 0, o = 0; i < n; i++) for (let k = 0; k < 9; k++) p[o++] = v.getFloat32(84 + i * 50 + 12 + k * 4, true);
+  const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(p, 3)); g.computeVertexNormals();
+  return g;
+}
+function studio(size) {           // neutral light and a floor for models and simulations
+  scene.background = new T.Color(0x23282b);
+  scene.add(new T.HemisphereLight(0xffffff, 0x556070, 1.6));
+  const sun = new T.DirectionalLight(0xffffff, 2.6); sun.position.set(-1, -1.4, 2.2).multiplyScalar(size * 2);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = size * .004;
+  Object.assign(sun.shadow.camera, {left: -size * 1.6, right: size * 1.6, top: size * 1.6, bottom: -size * 1.6, near: size * .1, far: size * 9});
+  scene.add(sun, sun.target);
+  const floor = new T.Mesh(new T.PlaneGeometry(size * 60, size * 60), new T.MeshStandardMaterial({color: 0x363d41, roughness: 1}));
+  floor.receiveShadow = true; floor.position.z = -size * .0005; scene.add(floor);
+  const cell = 10 ** Math.floor(Math.log10(size)), grid = new T.GridHelper(cell * 40, 40, 0x7b878d, 0x4b5459);
+  grid.rotation.x = Math.PI / 2; scene.add(grid);
+  return {sun, cell};
+}
+function orbit(centre, size, flat) {
+  camera.up.set(0, 0, 1); camera.near = size / 200; camera.far = size * 100; camera.updateProjectionMatrix();
+  camera.position.copy(centre).add(new T.Vector3(.9, -1.5, flat || .9).multiplyScalar(size));
+  const c = new T.OrbitControls(camera, renderer.domElement); c.target.copy(centre); c.enableDamping = true; c.update();
+  return c;
+}
+
+async function model() {
+  const data = await (await get(file)).arrayBuffer(), g = stl(data); g.computeBoundingBox();
+  const b = g.boundingBox, s = b.getSize(new T.Vector3()), size = s.length();
+  g.translate(-(b.min.x + b.max.x) / 2, -(b.min.y + b.max.y) / 2, -b.min.z);
+  start(); const {cell} = studio(size);
+  const m = new T.Mesh(g, new T.MeshStandardMaterial({color: 0x4f97cf, roughness: .5, flatShading: true})); m.castShadow = m.receiveShadow = true; scene.add(m);
+  const c = orbit(new T.Vector3(0, 0, s.z / 2), size); step = () => c.update();
+  say(`${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)} mm. Grid: ${cell} mm`); download(file, data);
+}
+
+async function simulation() {
+  const d = await (await get(file)).json(), meshes = [], palette = [0x4f97cf, 0xe08a3c, 0x67b26f, 0xd15b5b, 0x9a7fd1, 0xd6c04a];
+  let i = 0; const reach = new T.Box3();
+  for (const o of d.objects) {
+    let g; const s = o.size;
+    if (o.shape === 'sphere') g = new T.SphereGeometry(s[0], 40, 24);
+    else if (o.shape === 'cylinder') g = new T.CylinderGeometry(s[0], s[0], s[1], 48).rotateX(Math.PI / 2);
+    else if (o.shape === 'mesh') { g = stl(await (await get(o.file)).arrayBuffer()); g.translate(...o.middle.map(x => -x)).scale(.001, .001, .001); }
+    else g = new T.BoxGeometry(...s);
+    const c = new T.Color(o.fixed ? 0x8b949a : palette[i++ % palette.length]); if (/^(#[0-9a-f]{6}|[a-z]+)$/i.test(o.color || '')) c.set(o.color);
+    const m = new T.Mesh(g, new T.MeshStandardMaterial({color: c, roughness: .55, flatShading: o.shape !== 'sphere' && o.shape !== 'cylinder'}));
+    m.castShadow = m.receiveShadow = true; meshes.push(m);
+  }
+  d.frames.forEach(f => f.forEach((p, k) => { const r = Math.max(...d.objects[k].size) * .7;
+    if (!d.objects[k].fixed) { reach.expandByPoint(new T.Vector3(p[0] - r, p[1] - r, 0)); reach.expandByPoint(new T.Vector3(p[0] + r, p[1] + r, p[2] + r)); } }));
+  if (reach.isEmpty()) reach.set(new T.Vector3(-1, -1, 0), new T.Vector3(1, 1, 1));
+  const size = Math.max(reach.getSize(new T.Vector3()).length(), .05), mid = reach.getCenter(new T.Vector3());
+  start(); const {sun, cell} = studio(size); sun.position.add(mid); sun.target.position.copy(mid); scene.add(...meshes);
+  const c = orbit(mid, size, .35), length = (d.frames.length - 1) / d.fps; let t = 0, playing = true, hold = 0;
+  const q1 = new T.Quaternion(), q2 = new T.Quaternion();
+  $('play').hidden = $('time').hidden = false;
+  $('play').onclick = () => { playing = !playing; $('play').textContent = playing ? 'Pause' : 'Play'; };
+  $('time').oninput = e => { t = e.target.value / 1000 * length; playing = false; $('play').textContent = 'Play'; };
+  step = dt => {
+    c.update();
+    if (playing) { t += dt; if (t > length) { t = length; hold += dt; if (hold > 1) { t = hold = 0; } } $('time').value = t / length * 1000; }
+    const f = Math.min(t * d.fps, d.frames.length - 1), a = Math.floor(f), b = Math.min(a + 1, d.frames.length - 1), u = f - a;
+    meshes.forEach((m, k) => { const p = d.frames[a][k], n = d.frames[b][k];
+      m.position.set(p[0], p[1], p[2]).lerp(new T.Vector3(n[0], n[1], n[2]), u);
+      m.quaternion.copy(q1.set(p[4], p[5], p[6], p[3])).slerp(q2.set(n[4], n[5], n[6], n[3]), u); });
+    say(`${t.toFixed(2)} s. Grid: ${cell} m`);
+  };
+}
+
+/* ------------------------------------------------------------------ worlds */
+let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+function pieces(list) {           // [positions, normals, colours] -> geometry
+  const g = new T.BufferGeometry(); ['position', 'normal', 'color'].forEach((k, i) => g.setAttribute(k, new T.Float32BufferAttribute(list[i], 3))); return g;
+}
+function leaf(out, p, d, len, wide, col) {
+  const side = new T.Vector3(rnd() - .5, rnd() - .5, rnd() - .5).cross(d).normalize().multiplyScalar(wide), m = p.clone().addScaledVector(d, len * .45), e = p.clone().addScaledVector(d, len);
+  const nrm = p.clone().setY(p.y * .3).normalize().lerp(new T.Vector3(0, 1, 0), .4).normalize();
+  for (const v of [p, m.clone().add(side), e, p, e, m.clone().sub(side)]) { out[0].push(v.x, v.y, v.z); out[1].push(nrm.x, nrm.y, nrm.z); out[2].push(...col); }
+}
+function trunk(out, h, r) {
+  const g = new T.CylinderGeometry(r * .15, r, h, 6, 1, true).toNonIndexed(), p = g.attributes.position.array, n = g.attributes.normal.array;
+  for (let i = 0; i < p.length; i += 3) { out[0].push(p[i], p[i + 1] + h / 2 - .4, p[i + 2]); out[1].push(n[i], n[i + 1], n[i + 2]); out[2].push(.16, .11, .07); }
+}
+const shade = (c, k) => c.map(x => x * k);
+function conifer(rich, snow) {
+  const out = [[], [], []], H = 11, green = snow ? [.42, .5, .5] : [.055, .11, .04]; trunk(out, H, .2);
+  for (let y = 1; y < H - .2; y += rich ? .38 : 1.1) { const t = (y - 1) / (H - 1), R = (1 - t) * H * .24 + .15, k = rich ? 10 : 7;
+    for (let i = 0; i < k; i++) { const a = (i + rnd()) / k * 6.283, L = R * (.75 + rnd() * .35), dir = new T.Vector3(Math.cos(a), -.35 + .5 * t, Math.sin(a)).normalize();
+      if (!rich) { leaf(out, new T.Vector3(0, y + .3, 0), dir, L * 1.05, L * .38, shade(green, .6 + rnd() * .6)); continue; }
+      for (let u = .15; u < 1; u += .17) for (const s of [-1, 1]) { const q = dir.clone().multiplyScalar(.7).add(new T.Vector3(-Math.sin(a) * s, 0, Math.cos(a) * s)).normalize();
+        leaf(out, new T.Vector3(0, y, 0).addScaledVector(dir, L * u), q, .2 + (1 - u) * L * .45, .09, shade(green, .55 + rnd() * .5 + u * .25)); }
+      leaf(out, new T.Vector3(0, y, 0).addScaledVector(dir, L * .8), dir, L * .3, .08, green); } }
+  return pieces(out);
+}
+function broadleaf(rich, snow) {
+  const out = [[], [], []], H = 9, green = snow ? [.45, .5, .48] : [.13, .20, .05]; trunk(out, H * .62, .3);
+  for (let i = 0; i < 11; i++) { const a = i * 2.4 + rnd() * .5, t = rnd(), r = H * .3 * Math.sin(Math.PI * (.22 + .68 * t)), c = new T.Vector3(Math.cos(a) * r, H * (.42 + .46 * t), Math.sin(a) * r), s = H * (.13 + rnd() * .05), n = rich ? 170 : 12;
+    for (let k = 0; k < n; k++) { const v = new T.Vector3(rnd() - .5, rnd() - .5, rnd() - .5).normalize(), d = v.clone().add(new T.Vector3(rnd() - .5, rnd() - .5, rnd() - .5)).normalize(), at = Math.sqrt(.15 + rnd() * .85);
+      leaf(out, c.clone().addScaledVector(v, s * at), d, rich ? .38 : 1.5, rich ? .14 : .7, shade(green, .35 + at * .6 + v.y * .25 + rnd() * .2)); } }
+  return pieces(out);
+}
+function stone() {
+  const g = new T.IcosahedronGeometry(1, 2), p = g.attributes.position, cuts = [...Array(10)].map(() => [new T.Vector3(rnd() - .5, rnd() - .5, rnd() - .5).normalize(), .55 + rnd() * .3]), v = new T.Vector3();
+  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); for (const [n, d] of cuts) { const o = v.dot(n) - d; if (o > 0) v.addScaledVector(n, -o); } p.setXYZ(i, v.x, v.y * .7, v.z * .85); }
+  g.computeVertexNormals(); return g;
+}
+const NOISE = `
+float h2(vec2 p){p=fract(p*vec2(.1031,.1030));p+=dot(p,p.yx+33.33);return fract((p.x+p.y)*p.x);}
+float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h2(i),h2(i+vec2(1,0)),f.x),mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x),f.y);}
+float fb(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*ns(p);p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return s;}`;
+
+async function world() {
+  const dir = file.replace(/\/?world\.json$/, ''), w = await (await get(dir + '/world.json')).json();
+  const [hb, pb] = await Promise.all(['height.bin', 'plants.bin'].map(async f => (await get(dir + '/' + f)).arrayBuffer()));
+  const H = new Float32Array(hb), P = new Float32Array(pb), n = w.n, W = w.width, snowy = w.snow < 0;
+  // The files have y pointing north. Here z points south, so flip that axis: otherwise the land is mirrored.
+  for (let a = 0, b = n - 1; a < b; a++, b--) { const r = H.slice(a * n, a * n + n); H.copyWithin(a * n, b * n, b * n + n); H.set(r, b * n); }
+  for (let i = 1; i < P.length; i += 6) P[i] = -P[i];
+  w.view.y = -w.view.y; w.view.direction = -w.view.direction;
+  const height = (x, z) => { const i = Math.min(Math.max((x / W + .5) * (n - 1), 0), n - 1.001), j = Math.min(Math.max((z / W + .5) * (n - 1), 0), n - 1.001), a = i | 0, b = j | 0, u = i - a, v = j - b, k = b * n + a;
+    return (H[k] * (1 - u) + H[k + 1] * u) * (1 - v) + (H[k + n] * (1 - u) + H[k + n + 1] * u) * v; };
+  start(); renderer.toneMappingExposure = .42; camera.near = .1; camera.far = 40000; camera.fov = 60; camera.updateProjectionMatrix();
+
+  const el = 58 * Math.sin(Math.PI * (w.hour - 6) / 12), az = Math.PI * (w.hour - 6) / 12, up = Math.max(el, 1.5) * Math.PI / 180;
+  const sunDir = new T.Vector3(Math.cos(az) * Math.cos(up), Math.sin(up), Math.sin(az) * Math.cos(up)), low = Math.min(Math.max(1 - el / 18, 0), 1), dull = w.weather === 'cloudy' || w.weather === 'foggy';
+  const sky = new T.Sky(); sky.scale.setScalar(30000); const U = sky.material.uniforms;
+  U.rayleigh.value = 1.2 + low * 1.6; U.mieCoefficient.value = (.003 + w.haze * .006) * (1 + w.haze * 4); U.mieDirectionalG.value = .8; U.sunPosition.value.copy(sunDir);
+  const air = new T.Color(.60, .70, .83).lerp(new T.Color(.86, .62, .46), low); if (w.weather === 'foggy') air.setRGB(.72, .74, .76);
+  const night = Math.max(Math.min((el + 6) / 10, 1), .12); air.multiplyScalar(night);
+  if (dull) scene.background = air; else { scene.add(sky); const env = new T.Scene(); env.add(sky.clone()); scene.environment = new T.PMREMGenerator(renderer).fromScene(env).texture; scene.environmentIntensity = .25; }
+  scene.fog = new T.FogExp2(air, .00010 + .0045 * w.haze ** 1.6);
+  scene.add(new T.HemisphereLight(air, 0x5a5040, (dull ? 3.2 : .9) * night));
+  const sun = new T.DirectionalLight(new T.Color(1, .96, .88).lerp(new T.Color(1, .55, .28), low), (dull ? .9 : 4.6) * night);
+  sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); Object.assign(sun.shadow.camera, {left: -130, right: 130, top: 130, bottom: -130, near: 1, far: 900}); sun.shadow.normalBias = .25; sun.shadow.bias = -.0004;
+  scene.add(sun, sun.target);
+
+  const g = new T.PlaneGeometry(W, W, n - 1, n - 1).rotateX(Math.PI / 2), pos = g.attributes.position; // row by row along +z
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) pos.setXYZ(j * n + i, (i / (n - 1) - .5) * W, H[j * n + i], (j / (n - 1) - .5) * W);
+  g.computeVertexNormals();
+  const mat = new T.MeshStandardMaterial({roughness: 1, side: T.DoubleSide});
+  mat.onBeforeCompile = s => {
+    Object.assign(s.uniforms, {sea: {value: w.sea}, top: {value: w.top}, snowline: {value: w.snow}, kind: {value: {grass: 0, sand: 1, red: 2}[w.ground]}});
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 wp;varying vec3 wn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nwp=position;wn=normal;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 wp;varying vec3 wn;uniform float sea,top,snowline;uniform int kind;' + NOISE +
+      `float bumpy(vec2 p){float d=distance(cameraPosition,wp);return fb(p*.15)*1.4+(d<400.?fb(p*1.3)*.35:0.)+(d<60.?fb(p*7.)*.06:0.);}`)
+      .replace('#include <color_fragment>', `
+      vec3 N=normalize(wn);if(N.y<0.)N=-N;float big=fb(wp.xz*.012),mid=fb(wp.xz*.15),fine=fb(wp.xz*1.9+wp.y);
+      float layer=fb(vec2(wp.x*.012+wp.z*.012,wp.y*(kind==2?.16:.08)+big*5.+mid));
+      vec3 rock=mix(vec3(.12,.112,.10),vec3(.21,.192,.165),smoothstep(.30,.70,layer))*(.55+fine*.9);
+      vec3 soil=mix(vec3(.075,.11,.028),vec3(.16,.175,.05),smoothstep(.35,.65,mid));soil=mix(soil,vec3(.21,.18,.07),smoothstep(.5,.68,big)*.8);soil*=.65+fine*.7;
+      float lo=.70,hi=.82;
+      if(kind==1){soil=mix(vec3(.66,.42,.20),vec3(.78,.54,.30),big)*(.92+fine*.16);rock=soil*.7;lo=.45;hi=.6;}
+      if(kind==2){soil=mix(vec3(.52,.26,.13),vec3(.62,.38,.22),mid)*(.7+fine*.55);rock=mix(vec3(.42,.16,.07),vec3(.66,.37,.20),smoothstep(.36,.62,layer))*(.7+fine*.5);lo=.8;hi=.92;}
+      float edge=N.y+(mid-.5)*.35;vec3 c=mix(rock,soil,smoothstep(lo,hi,edge));
+      if(sea>0.&&kind==0){float s=wp.y+mid*3.;c=mix(vec3(.36,.30,.20)*(.8+fine*.4),c,smoothstep(sea+3.,sea+5.,s));c*=mix(.4,1.,smoothstep(sea+.1,sea+.9,wp.y));}
+      if(snowline<1.){float l=wp.y+(mid-.5)*top*.12;float m=(snowline>0.?smoothstep(snowline*top,snowline*top+top*.07,l):1.)*smoothstep(.60,.74,edge);c=mix(c,vec3(.86,.9,.96),m);}
+      diffuseColor.rgb=c;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      {float e=.12,b=bumpy(wp.xz);vec3 k=vec3(bumpy(wp.xz+vec2(e,0))-b,0.,bumpy(wp.xz+vec2(0,e))-b)/e;vec3 V=normalize(N-k*${w.ground === 'sand' ? '.25' : '.55'});normal=normalize((viewMatrix*vec4(V,0.)).xyz);}`);
+  };
+  const land = new T.Mesh(g, mat); land.receiveShadow = true; scene.add(land);
+
+  let water;
+  if (w.sea > 0) {
+    const k = 256, px = new Uint8Array(k * k * 4), waves = [...Array(36)].map(() => { const f = 1 + Math.floor(rnd() * 14), a = rnd() * 6.283; return [Math.round(Math.cos(a) * f), Math.round(Math.sin(a) * f), rnd() * 6.283, .55 / Math.sqrt(f)]; });
+    for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) { let dx = 0, dy = 0; for (const [a, b, c, m] of waves) { const s = Math.cos((a * x + b * y) / k * 6.283 + c) * m; const l = Math.hypot(a, b) || 1; dx += a / l * s; dy += b / l * s; }
+      const o = (y * k + x) * 4, l = Math.hypot(dx * .35, dy * .35, 1); px[o] = 127 + dx * .35 / l * 127; px[o + 1] = 127 + dy * .35 / l * 127; px[o + 2] = 127 + 127 / l; px[o + 3] = 255; }
+    const tex = new T.DataTexture(px, k, k); tex.wrapS = tex.wrapT = T.RepeatWrapping; tex.magFilter = T.LinearFilter; tex.minFilter = T.LinearMipmapLinearFilter; tex.generateMipmaps = true; tex.needsUpdate = true;
+    const far = ['coast', 'island'].includes(w.landscape) ? 24 : 1;
+    water = new T.Water(new T.PlaneGeometry(W * far, W * far), {textureWidth: 1024, textureHeight: 1024, waterNormals: tex, sunDirection: sunDir, sunColor: sun.color, waterColor: 0x0b2a30, distortionScale: 2.2, fog: true});
+    water.material.uniforms.size.value = 3; water.rotation.x = -Math.PI / 2; water.position.y = w.sea; scene.add(water);
+  }
+
+  // Plants and rocks: detailed ones nearby, simple ones far away.
+  const green = new T.MeshStandardMaterial({vertexColors: true, side: T.DoubleSide, roughness: .8}), grey = new T.MeshStandardMaterial({color: {red: 0x9a5a38, sand: 0xa98a62}[w.ground] || 0x7a766d, roughness: 1, flatShading: true});
+  const kinds = [[conifer(true, snowy), conifer(false, snowy)], [broadleaf(true, snowy), broadleaf(false, snowy)], [stone(), stone()]], RICH = 700, sets = [];
+  const count = [0, 0, 0]; for (let i = 5; i < P.length; i += 6) count[P[i]]++;
+  kinds.forEach((k, i) => { const m = i === 2 ? grey : green, a = new T.InstancedMesh(k[0], m, RICH), b = new T.InstancedMesh(k[1], m, Math.max(count[i], 1)); a.castShadow = a.receiveShadow = b.castShadow = true; a.frustumCulled = b.frustumCulled = false; scene.add(a, b); sets.push([a, b]); });
+  const M = new T.Matrix4(), Q = new T.Quaternion(), Y = new T.Vector3(0, 1, 0), at = new T.Vector3(), sc = new T.Vector3(); let from = new T.Vector2(1e9, 0);
+  function plants() {
+    const c = [[0, 0], [0, 0], [0, 0]];
+    for (let i = 0; i < P.length; i += 6) { const k = P[i + 5], d = Math.hypot(P[i] - camera.position.x, P[i + 1] - camera.position.z), f = d < 75 && c[k][0] < RICH ? 0 : 1;
+      M.compose(at.set(P[i], P[i + 2], P[i + 1]), Q.setFromAxisAngle(Y, P[i + 4]), sc.setScalar(P[i + 3])); sets[k][f].setMatrixAt(c[k][f]++, M); }
+    sets.forEach((s, k) => s.forEach((m, f) => { m.count = c[k][f]; m.instanceMatrix.needsUpdate = true; }));
+  }
+  let turf, around = new T.Vector2(1e9, 0); const BLADES = 26000;
+  if (w.ground === 'grass' && !snowy) {
+    const o = [[], [], []]; for (let i = 0; i < 9; i++) { const a = rnd() * 6.283, r = rnd() * .3, h = .14 + rnd() * .22, x = Math.cos(a) * r, z = Math.sin(a) * r, lx = (rnd() - .5) * .22, lz = (rnd() - .5) * .22, b = rnd() * 6.283, bx = Math.cos(b) * .011, bz = Math.sin(b) * .011, c = .7 + rnd() * .5;
+      o[0].push(x - bx, -.04, z - bz, x + bx, -.04, z + bz, x + lx, h, z + lz); for (let k = 0; k < 3; k++) o[1].push(0, 1, 0); o[2].push(.05 * c, .075 * c, .02 * c, .05 * c, .075 * c, .02 * c, .17 * c, .22 * c, .06 * c); }
+    turf = new T.InstancedMesh(pieces(o), green, BLADES); turf.receiveShadow = true; turf.frustumCulled = false; scene.add(turf);
+  }
+  function grass() {            // a fixed pattern on the ground, so blades stay put while you walk
+    let c = 0; const R = 34, s = .37, cx = Math.round(camera.position.x / s), cz = Math.round(camera.position.z / s), k = Math.ceil(R / s);
+    for (let j = -k; j <= k && c < BLADES; j++) for (let i = -k; i <= k && c < BLADES; i++) { const X = cx + i, Z = cz + j, r = Math.abs(Math.sin(X * 127.1 + Z * 311.7) * 43758.5453) % 1, r2 = r * 97.3 % 1, x = (X + r) * s, z = (Z + r2) * s;
+      if (Math.hypot(x - camera.position.x, z - camera.position.z) > R || Math.max(Math.abs(x), Math.abs(z)) > W / 2) continue;
+      const y = height(x, z), sl = Math.hypot(height(x + .5, z) - height(x - .5, z), height(x, z + .5) - height(x, z - .5)); if (y < w.sea + 2.6 || sl > .7 || y > w.snow * w.top) continue;
+      M.compose(at.set(x, y, z), Q.setFromAxisAngle(Y, r * 6.283), sc.setScalar(.7 + r2 * .9)); turf.setMatrixAt(c++, M); }
+    turf.count = c; turf.instanceMatrix.needsUpdate = true;
+  }
+
+  // Walking: real gravity, ground contact, steep rock slows you down.
+  camera.position.set(w.view.x, 0, w.view.y); let yaw = -w.view.direction - Math.PI / 2, pitch = .06, vy = 0, fly = false; const keys = {}, EYE = 1.75;
+  camera.rotation.order = 'YXZ'; const floor = () => Math.max(height(camera.position.x, camera.position.z), w.sea - 1.2) + EYE; camera.position.y = floor();
+  const cv = renderer.domElement; cv.tabIndex = 0;
+  let drag = null; cv.onpointerdown = e => { cv.focus(); drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); if (e.pointerType === 'touch' && e.clientY > innerHeight * .6 && !e.isPrimary) keys.KeyW = true; };
+  cv.onpointermove = e => { if (!drag) return; yaw -= (e.clientX - drag[0]) * -.004; pitch = Math.max(Math.min(pitch + (e.clientY - drag[1]) * .004, 1.5), -1.5); drag = [e.clientX, e.clientY]; };
+  cv.onpointerup = cv.onpointercancel = e => { drag = null; if (e.pointerType === 'touch') keys.KeyW = false; };
+  addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'KeyF') { fly = !fly; vy = 0; } if (/Arrow|Space/.test(e.code)) e.preventDefault(); }); addEventListener('keyup', e => keys[e.code] = false); addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+  $('play').hidden = false; $('play').textContent = 'Walk forward'; $('play').onpointerdown = () => keys.KeyW = true; $('play').onpointerup = $('play').onpointerleave = () => keys.KeyW = false;
+  say('Drag to look. W A S D to walk, Shift to run, Space to jump, F to fly.');
+  const fwd = new T.Vector3(), side = new T.Vector3();
+  step = (dt, now) => {
+    const p = camera.position; camera.rotation.set(pitch, yaw, 0);
+    camera.getWorldDirection(fwd); if (!fly) fwd.setY(0); fwd.normalize(); side.crossVectors(fwd, Y).normalize();
+    const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    const speed = (fly ? 45 : 1.6) * (keys.ShiftLeft || keys.ShiftRight ? 4 : 1), mv = fwd.clone().multiplyScalar(f).addScaledVector(side, s); if (mv.lengthSq() > 1) mv.normalize(); mv.multiplyScalar(speed * dt);
+    if (!fly && mv.lengthSq()) { const L = mv.length(), rise = (height(p.x + mv.x / L, p.z + mv.z / L) - height(p.x, p.z)); mv.multiplyScalar(rise > 1.4 ? 0 : 1 / (1 + Math.max(rise, 0) * 2)); }
+    p.add(mv); const lim = W / 2 - 2; p.x = Math.max(Math.min(p.x, lim), -lim); p.z = Math.max(Math.min(p.z, lim), -lim);
+    const fl = floor(); if (fly) p.y = Math.max(p.y, fl); else { const stand = p.y <= fl + .02; if (stand && vy <= 0) { p.y = fl; vy = keys.Space ? 4.4 : 0; } else vy -= 9.81 * dt; p.y = Math.max(p.y + vy * dt, stand && vy <= 0 ? fl : -1e9); if (p.y < fl) { p.y = fl; vy = 0; } if (!keys.Space && vy <= 0 && p.y - fl < .25) p.y = fl; }
+    sun.target.position.set(p.x + fwd.x * 60, fl, p.z + fwd.z * 60); sun.position.copy(sun.target.position).addScaledVector(sunDir, 450);
+    if (Math.hypot(p.x - from.x, p.z - from.y) > 15) { from.set(p.x, p.z); plants(); }
+    if (turf && Math.hypot(p.x - around.x, p.z - around.y) > 3) { around.set(p.x, p.z); grass(); }
+    if (water) water.material.uniforms.time.value = now * .6;
+  };
+  window.debugWalk = {camera, keys, set: (y, q) => { yaw = y; pitch = q; }, info: () => renderer.info.render};
+}
+
+(/\.stl$/i.test(file) ? model() : /\.sim\.json$/.test(file) ? simulation() : /world\.json$/.test(file) ? world() : Promise.reject(Error('Nothing to show.')))
+  .then(go).catch(e => { $('error').hidden = false; $('error').textContent = e.message; });
+</script>
+</body>
+</html>

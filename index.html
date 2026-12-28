@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Coder</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f5;--panel:#fff;--ink:#1d2420;--mute:#5f6b64;--line:#d9ded9;
+--accent:#1f6f4a;--on:#fff;--code:#eef1ed;--add:#dff2e4;--del:#fbe3e0;--bad:#ad2f22}
+@media(prefers-color-scheme:dark){:root{--bg:#141816;--panel:#1c211e;--ink:#e4e9e5;--mute:#98a49c;
+--line:#333b36;--accent:#6cc497;--on:#10231a;--code:#111513;--add:#17392a;--del:#46221e;--bad:#f0897c}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);
+font:15px/1.55 system-ui,sans-serif}
+button,select,input,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);
+border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+.go{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+[hidden]{display:none!important}
+header{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 16px;background:var(--panel);
+border-bottom:1px solid var(--line)}
+header b{margin-right:4px}
+header label{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:13px}
+#folder{flex:1;min-width:160px;font:13px ui-monospace,monospace}
+#model{max-width:210px}
+main{flex:1;overflow-y:auto;padding:20px 16px}
+#log{max-width:820px;margin:0 auto}
+.user{background:var(--code);border-radius:8px;padding:10px 14px;margin:24px 0 14px;white-space:pre-wrap;
+overflow-wrap:anywhere}
+.bot{margin:12px 0;overflow-wrap:anywhere}.bot p{margin:0 0 10px}.bot h4{margin:14px 0 6px}
+.bot ul,.bot ol{margin:0 0 10px;padding-left:24px}
+code{font:13px ui-monospace,monospace;background:var(--code);padding:1px 4px;border-radius:4px}
+pre{margin:0;padding:10px 12px;overflow:auto;max-height:420px;font:13px/1.5 ui-monospace,monospace;
+background:var(--code)}
+pre code{padding:0;background:none}
+.block{border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:0 0 12px}
+.block div{display:flex;justify-content:space-between;align-items:center;padding:3px 6px 3px 12px;
+font-size:12px;color:var(--mute);border-bottom:1px solid var(--line)}
+.block button{padding:1px 8px;font-size:12px}
+details,.ask{border:1px solid var(--line);border-radius:8px;margin:8px 0;background:var(--panel);overflow:hidden}
+summary{padding:7px 12px;cursor:pointer;font-size:14px;overflow-wrap:anywhere}
+summary code{background:none}
+.bad summary{color:var(--bad)}
+.ask{border-color:var(--accent)}.ask p{margin:0;padding:10px 12px;overflow-wrap:anywhere}
+.ask .row{display:flex;gap:8px;padding:10px 12px}
+.add{background:var(--add)}.del{background:var(--del)}pre span{display:block;min-width:max-content}
+.error{color:var(--bad);margin:12px 0}
+.view{margin:8px 0 14px}.view .row{display:flex;gap:8px}.view img{max-width:100%;border-radius:8px;display:block;cursor:zoom-in}
+.view iframe{width:100%;height:min(520px,70vh);border:0;border-radius:8px;margin-top:8px;background:#23282b}
+#status{max-width:820px;margin:0 auto;color:var(--mute);font-size:14px;min-height:22px}
+#hello{color:var(--mute);margin-top:12vh}#hello h1{color:var(--ink);font-size:24px;margin:0 0 6px}
+#hello button{display:block;margin:8px 0;text-align:left}
+#form{padding:12px 16px 16px;border-top:1px solid var(--line);background:var(--panel)}
+#form div{max-width:820px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
+textarea{flex:1;resize:none;min-height:42px;max-height:220px;padding:9px 12px;background:var(--bg)}
+dialog{color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0;
+width:min(640px,calc(100vw - 24px));max-height:88dvh}
+dialog::backdrop{background:#0008}
+dialog>div{padding:18px 20px}dialog h2{font-size:19px;margin:0}dialog h3{font-size:15px;margin:22px 0 6px}
+dialog p{margin:4px 0 10px;color:var(--mute);font-size:14px}
+dialog label.set{display:flex;gap:10px;align-items:flex-start;margin:8px 0}
+dialog label.set input{margin-top:5px}
+dialog .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+dialog .row input:not([type=checkbox],[type=radio]){flex:1;min-width:130px}
+#msg{position:sticky;top:0;background:var(--panel);padding:4px 0}
+.slide{display:grid;grid-template-columns:200px 1fr 48px;gap:10px;align-items:center;margin:6px 0 6px 24px;font-size:14px}
+@media(max-width:520px){.slide{grid-template-columns:1fr 48px;margin-left:0}.slide input{grid-row:2}}
+dialog textarea{width:100%;font:13px ui-monospace,monospace}
+.plug{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:14px;overflow-wrap:anywhere}
+.plug .row{margin-top:4px;gap:14px}.top{display:flex;justify-content:space-between;align-items:center}
+.msg{min-height:20px;color:var(--accent)!important;white-space:pre-wrap;overflow-wrap:anywhere}.msg.err{color:var(--bad)!important}
+#form button{height:42px;min-width:76px}
+</style>
+</head>
+<body>
+<header>
+  <b>Local Coder</b>
+  <input id="folder" aria-label="Project folder" title="Project folder: type a path and press Enter" spellcheck="false">
+  <select id="model" aria-label="Model"></select>
+  <button id="new">New chat</button>
+  <button id="gear">Settings</button>
+  <button id="off">Turn off</button>
+</header>
+<main id="main"><div id="log"></div><div id="status" role="status"></div></main>
+<form id="form"><div>
+  <textarea id="prompt" rows="1" aria-label="Prompt" placeholder="What should I build or fix?" autofocus></textarea>
+  <button class="go" id="send">Send</button>
+  <button type="button" id="stop" hidden>Stop</button>
+</div></form>
+
+<dialog id="login"><div>
+  <h2>Local Coder</h2><p>Sign in to use this computer from here.</p>
+  <div class="row"><input type="password" id="pw" aria-label="Password" placeholder="Password" autocomplete="current-password">
+  <button class="go" id="signin">Sign in</button></div><p class="msg err" id="loginmsg" role="alert"></p>
+</div></dialog>
+
+<dialog id="settings" aria-label="Settings"><div>
+  <div class="top"><h2>Settings</h2><button id="close">Close</button></div>
+  <p class="msg" id="msg" role="status"></p>
+
+  <h3>How it works</h3>
+  <label class="set"><input type="checkbox" data-key="auto_edit"><span>Save files without asking. The old version is always kept. Commands still ask.</span></label>
+  <label class="set"><input type="checkbox" data-key="think"><span>Think before answering. Slower, better on hard problems. Only for models that can.</span></label>
+  <label class="set"><input type="checkbox" data-key="adult"><span>Allow adult content. I am 18 or older.</span></label>
+
+  <h3>Length and memory</h3>
+  <p>There is no limit on tokens, answers or steps. When a chat gets very long, its oldest part is summarised. Here you choose how much it remembers word for word:</p>
+  <select id="context" aria-label="How much it remembers word for word">
+    <option value="0">Automatic: suits your graphics card (fastest)</option><option value="65536">65,000 tokens</option>
+    <option value="131072">131,000 tokens</option><option value="262144">262,000 tokens</option><option value="max">As much as the AI model can</option></select>
+  <p>More needs more memory. What does not fit on the graphics card runs on the processor, which is much slower.</p>
+
+  <h3>Graphics card and processor</h3>
+  <label class="set"><input type="radio" name="mode" value="fast"><span><b>Fast.</b> Everything on the graphics card if it fits. Also the least work for the processor.</span></label>
+  <label class="set"><input type="radio" name="mode" value="balanced"><span><b>Balanced.</b> Leaves room on both for other programs. Clearly slower.</span></label>
+  <label class="set"><input type="radio" name="mode" value="light"><span><b>Light.</b> Stays in the background while you do something heavy. Much slower.</span></label>
+  <label class="set"><input type="radio" name="mode" value="custom"><span><b>Custom.</b></span></label>
+  <div id="sliders"><label class="slide">Model on the graphics card <input type="range" id="gpu" min="0" max="100" step="5"><output id="gpuout"></output></label>
+  <label class="slide">Processor cores <input type="range" id="cpu" min="5" max="100" step="5"><output id="cpuout"></output></label></div>
+  <p id="meter"></p>
+  <button id="free">Free the graphics card now</button>
+
+  <h3>3D studio</h3>
+  <p id="studioinfo"></p><button id="studio">Install the 3D studio</button>
+
+  <h3>Other folders it may use</h3>
+  <p>One full path on each line, for example of other programs you own.</p>
+  <textarea id="folders" rows="3" aria-label="Other folders" spellcheck="false"></textarea>
+  <button id="savefolders">Save folders</button>
+
+  <h3>Staying up to date</h3>
+  <label class="set"><input type="checkbox" data-key="online"><span>Use the internet for daily updates and to look up documentation. Off means fully offline.</span></label>
+  <label class="set"><input type="checkbox" data-key="auto_update"><span>Install new versions of Local Coder at the next start, after testing them.</span></label>
+  <p id="version"></p>
+  <p id="updates"></p>
+  <div class="row"><button id="update">Check for updates now</button><button id="updatenow" class="go">Install the new version now</button></div>
+
+  <h3>Plug-ins</h3>
+  <div id="plugins"></div>
+  <div class="row"><input id="pname" aria-label="Plug-in name" placeholder="Name"><input id="pcmd" aria-label="Command that starts it" placeholder="npx -y @modelcontextprotocol/server-memory" style="flex:3">
+  <button id="padd">Add</button></div>
+  <p>Works with MCP plug-ins. They run as programs on this computer, so add only ones you trust.</p>
+
+  <h3>Use from other devices</h3>
+  <p id="remoteinfo"></p>
+  <div class="row"><input type="password" id="newpw" aria-label="New password" autocomplete="new-password"><button id="remote"></button></div>
+
+  <h3>Improve this app</h3>
+  <p>It works on a copy of its own code. The copy is installed only if you say so and all tests pass.</p>
+  <div class="row"><button id="improve">Improve this app</button><button id="install">Test and install the new version</button><button id="undo">Go back to the previous version</button></div>
+</div></dialog>
+<script>
+const $ = id => document.getElementById(id), log = $('log'), main = $('main');
+let state = {models: [], plugins: [], folders: []}, busy = false, live = null, run = '', seen = 0;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', headers: {'X-Local-Coder': '1'},
+    body: body && JSON.stringify(body)});
+  const data = await r.json();
+  if (r.status === 401) signIn();
+  if (!r.ok) throw Error(data.error || 'Something went wrong.');
+  return data;
+}
+
+// Small Markdown renderer. It only ever sets textContent, so model output can't inject HTML.
+function inline(parent, text) {
+  text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).forEach(t => {
+    if (/^`.+`$/.test(t)) parent.append(el('code', '', t.slice(1, -1)));
+    else if (/^\*\*.+\*\*$/.test(t)) parent.append(el('strong', '', t.slice(2, -2)));
+    else parent.append(t);
+  });
+}
+function codeBlock(lang, text) {
+  const box = el('div', 'block'), bar = el('div'), copy = el('button', '', 'Copy'), pre = el('pre');
+  copy.type = 'button';
+  copy.onclick = async () => { await navigator.clipboard.writeText(text); copy.textContent = 'Copied';
+    setTimeout(() => copy.textContent = 'Copy', 1500); };
+  bar.append(el('span', '', lang || 'code'), copy); pre.append(el('code', '', text)); box.append(bar, pre);
+  return box;
+}
+function markdown(target, text) {
+  target.replaceChildren();
+  let list = null, para = null, fence = null;
+  for (const line of text.split('\n')) {
+    const f = line.match(/^\s*```\s*([\w+#.-]*)/);
+    if (fence) {
+      if (/^\s*```\s*$/.test(line)) { target.append(codeBlock(fence.lang, fence.lines.join('\n'))); fence = null; }
+      else fence.lines.push(line);
+      continue;
+    }
+    if (f) { fence = {lang: f[1], lines: []}; list = para = null; continue; }
+    let m;
+    if (!line.trim()) { list = para = null; }
+    else if (m = line.match(/^#{1,6}\s+(.*)/)) { list = para = null; const h = el('h4'); inline(h, m[1]); target.append(h); }
+    else if (m = line.match(/^\s*([-*]|(\d+)\.)\s+(.*)/)) {
+      const tag = m[2] ? 'OL' : 'UL'; para = null;
+      if (!list || list.tagName !== tag) { list = el(tag); if (m[2]) list.start = +m[2]; target.append(list); }
+      const li = el('li'); inline(li, m[3]); list.append(li);
+    } else { list = null; if (!para) { para = el('p'); target.append(para); } else para.append(' '); inline(para, line); }
+  }
+  if (fence) target.append(codeBlock(fence.lang, fence.lines.join('\n')));
+}
+function detail(text) {
+  const pre = el('pre');
+  if (!/^--- /.test(text)) { pre.textContent = text; return pre; }
+  text.split('\n').slice(2).forEach(l =>
+    pre.append(el('span', l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '', l || ' ')));
+  return pre;
+}
+
+const DOING = {list_files: 'Listed files', read_file: 'Read', search: 'Searched for', write_file: 'Wrote',
+  edit_file: 'Edited', run_command: 'Ran', remember: 'Remembered',
+  make_3d_model: 'Built', simulate_physics: 'Simulated', make_world: 'Created', render_image: 'Rendered', read_web: 'Read', package_info: 'Looked up', programs: 'Programs', control_window: 'Used'};
+function show(ev) {
+  const stick = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
+  if (ev.type === 'ping') return;
+  if (ev.type === 'hello') { run = ev.run; if (ev.fresh) { log.replaceChildren(); live = null; setBusy(false); hello(); refresh(); } return; }
+  if (ev.type === 'reset') { log.replaceChildren(); live = null; hello(); refresh(); return; }
+  if (ev.type === 'busy') { setBusy(ev.on); if (ev.note) $('status').textContent = ev.note; if (!ev.on) refresh(); return; }
+  if (ev.type === 'answered') { document.getElementById('ask-' + ev.id)?.remove(); document.title = 'Local Coder'; return; }
+  if (ev.type === 'changed') { refresh(); return; }
+  if (ev.type === 'user') { $('hello')?.remove(); live = null; log.append(el('div', 'user', ev.text)); status('Thinking…'); }
+  else if (ev.type === 'thinking') status('Thinking…');
+  else if (ev.type === 'text') {
+    if (!live) { live = {node: el('div', 'bot'), text: ''}; log.append(live.node); }
+    live.text += ev.text; markdown(live.node, live.text); status('Writing…');
+  } else if (ev.type === 'text_done') {
+    if (!live && ev.text) { live = {node: el('div', 'bot')}; log.append(live.node); }
+    if (live) ev.text ? markdown(live.node, ev.text) : live.node.remove();
+    live = null;
+  } else if (ev.type === 'tool') {
+    const d = el('details', ev.ok ? '' : 'bad'), s = el('summary');
+    s.append((ev.ok ? DOING[ev.tool] || 'Used ' + ev.tool : (ev.tool === 'run_command' ? 'Failed: ' : 'Not done: ') + ev.tool.replaceAll('_', ' ')) + ' ', el('code', '', ev.title));
+    d.append(s, detail(ev.detail || '(no output)'));
+    if (ev.tool === 'run_command' || ev.view) d.open = true;
+    log.append(d); if (ev.view) log.append(preview(ev.view)); status('Thinking…');
+  } else if (ev.type === 'approve') ask(ev);
+  else if (ev.type === 'status') status(ev.text);
+  else if (ev.type === 'error') { live = null; log.append(el('div', 'error', ev.text)); }
+  if (stick || ev.type === 'user') main.scrollTop = main.scrollHeight;
+}
+// A picture, or a 3D view that only loads when asked for, as it uses the graphics card.
+function preview(path) {
+  const box = el('div', 'view'), row = el('div', 'row');
+  if (/\.png$/.test(path)) {
+    fetch('/api/file?path=' + encodeURIComponent(path), {headers: {'X-Local-Coder': '1'}}).then(r => r.ok ? r.blob() : Promise.reject())
+      .then(b => { const i = el('img'); i.alt = path; i.src = URL.createObjectURL(b); i.onclick = () => window.open(i.src);
+        i.onload = () => { main.scrollTop = main.scrollHeight; }; box.append(i); }).catch(() => box.append(el('div', 'error', 'The picture is not there any more.')));
+    return box;
+  }
+  const url = '/view?file=' + encodeURIComponent(path), here = el('button', 'go', /world\.json$/.test(path) ? 'Walk through it' : 'Show in 3D'), away = el('button', '', 'Open in a new tab');
+  here.onclick = () => { const old = box.querySelector('iframe'); if (old) { old.remove(); here.textContent = 'Show again'; return; }
+    const f = el('iframe'); f.src = url; f.title = path; box.append(f); here.textContent = 'Close view'; f.scrollIntoView({block: 'nearest'}); };
+  away.onclick = () => window.open(url); row.append(here, away); box.append(row); return box;
+}
+function ask(ev) {
+  const [ask, verb] = {run_command: ['Run this command? ', 'Run'], write_file: ['Save this change? ', 'Save'],
+    edit_file: ['Save this change? ', 'Save'], remember: ['Remember this for later chats? ', 'Remember']}[ev.tool] || ['Allow this? ', 'Allow'];
+  const box = el('div', 'ask'), p = el('p'), row = el('div', 'row');
+  box.id = 'ask-' + ev.id; document.title = '(!) Local Coder needs your answer';
+  p.append(ask, el('code', '', ev.title));
+  box.append(p); if (ev.detail) box.append(detail(ev.detail));
+  const yes = el('button', 'go', verb), no = el('button', '', 'Decline');
+  const answer = v => { box.remove(); status('Working…');
+    api('/api/approve', {id: ev.id, yes: v}).catch(e => show({type: 'error', text: e.message})); };
+  yes.onclick = () => answer(true); no.onclick = () => answer(false);
+  row.append(yes, no); box.append(row); log.append(box); status('Waiting for your answer');   // no autofocus: a stray Enter must not approve
+}
+let statusText = '', since = 0;
+function status(t) { if (t !== statusText) { if (t.split(' ')[0] !== statusText.split(' ')[0]) since = Date.now(); statusText = t; tick(); } }
+function tick() {   // show that a slow model is still busy
+  const s = Math.round((Date.now() - since) / 1000);
+  if ($('status')) $('status').textContent = statusText + (statusText && s > 2 && !document.querySelector('.ask') ? `  ${s}s` : '');
+}
+setInterval(tick, 1000);
+function setBusy(b) {
+  busy = b; $('send').hidden = b; $('stop').hidden = !b;
+  for (const id of ['folder', 'model', 'new']) $(id).disabled = b;
+  if (!b) { live = null; status(''); document.querySelectorAll('.ask').forEach(e => e.remove()); }
+}
+
+function hello() {
+  const box = el('div'); box.id = 'hello';
+  box.append(el('h1', '', 'What are we building?'));
+  if (state.error || !state.models.length) {
+    box.append(el('p', 'error', state.error || 'No model is installed yet.'),
+      el('p', '', state.error ? 'Start Ollama, then reload this page.' : 'Run this once in a terminal, then reload this page:'));
+    if (!state.error) box.append(codeBlock('terminal', 'ollama pull ' + state.suggested));
+  } else {
+    box.append(el('p', '', 'Any language. Everything stays on this computer.'));
+    for (const t of ['Explain what this project does', 'Find and fix a bug in this project',
+        'Write a command-line to-do app in Python and test it']) {
+      const b = el('button', '', t); b.onclick = () => { $('prompt').value = t; $('prompt').focus(); }; box.append(b);
+    }
+  }
+  log.append(box);
+}
+function draw(s) {
+  const first = !state.model;
+  state = s; $('folder').value = s.folder;
+  $('model').replaceChildren(...s.models.map(m => new Option(m, m, false, m === s.model)));
+  document.querySelectorAll('[data-key]').forEach(c => c.checked = s[c.dataset.key]);
+  if (document.activeElement !== $('folders')) $('folders').value = s.folders.join('\n');
+  document.querySelectorAll('[name=mode]').forEach(r => r.checked = r.value === s.usage.mode);
+  $('sliders').hidden = s.usage.mode !== 'custom';
+  for (const k of ['gpu', 'cpu']) if (document.activeElement !== $(k)) { $(k).value = s.usage[k]; $(k + 'out').textContent = s.usage[k] + '%'; }
+  $('studioinfo').textContent = s.studio.text || (!s.studio.ready ? 'Makes 3D models and STL files, simulates physics, and creates landscapes and realistic pictures. About 1.5 GB to download.'
+    : 'Installed.' + (s.studio.pictures ? '' : ' For realistic pictures, also install Blender from blender.org.'));
+  $('studio').hidden = s.studio.ready && !s.studio.running; $('studio').disabled = s.studio.running;
+  $('context').value = s.context;
+  $('version').textContent = `Local Coder ${s.version}.` + (s.update ? ` Version ${s.update} is ready.` + (s.own_changes ? ' It replaces the changes that the bot made to itself, so it is only installed when you press the button.' : '') : '');
+  $('updatenow').hidden = !s.update;
+  $('updates').textContent = [s.latest && 'Known versions: ' + s.latest, s.updates && 'Last check, ' + s.updates].filter(Boolean).join('. ')
+    || 'Not checked yet.';
+  $('update').disabled = !s.online;
+  $('remoteinfo').textContent = s.remote ? (s.address ? 'On. Open this on a device signed in to your Tailscale: ' + s.address
+    : 'On, but Tailscale is not connected right now.') : 'Off. Uses Tailscale, a free private network between your own devices, and a password.';
+  $('newpw').placeholder = s.has_password ? 'New password (optional)' : 'Choose a password, 10 or more characters';
+  $('remote').textContent = s.remote ? 'Switch off' : 'Switch on';
+  $('install').hidden = !s.improving; $('undo').hidden = !s.can_undo;
+  $('plugins').replaceChildren(...s.plugins.map(plugin));
+  if (first || $('hello')) { $('hello')?.remove(); if (!log.children.length) hello(); }
+}
+function plugin(p) {
+  const box = el('div', 'plug'), row = el('div', 'row');
+  box.append(el('b', '', p.name), ` ${p.error ? '' : p.on ? p.tools + ' tools' : 'off'}`);
+  if (p.command) box.append(el('br'), el('code', '', p.command));
+  if (p.error) box.append(el('div', 'error', p.error));
+  if (p.file) return box;
+  const tick = (key, text, on) => { const l = el('label'), c = el('input'); c.type = 'checkbox'; c.checked = on;
+    c.onchange = () => act(() => api('/api/plugins', {name: p.name, [key]: c.checked}), 'Saved.'); l.append(c, ' ' + text); return l; };
+  const rm = el('button', '', 'Remove'); rm.onclick = () => act(() => api('/api/plugins', {name: p.name, remove: true}), 'Removed.');
+  row.append(tick('on', 'On', p.on), tick('trusted', 'Use without asking', p.trusted), rm); box.append(row);
+  return box;
+}
+const refresh = () => api('/api/state').then(draw).catch(() => {});
+function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'msg err' : 'msg'; }
+async function act(job, done) {
+  say('Working…');
+  try { const r = await job(); say((r && r.text) || done || ''); } catch (e) { say(e.message, true); }
+  refresh();
+}
+const change = body => api('/api/settings', body).then(draw);
+const fail = e => { show({type: 'error', text: e.message}); refresh(); };
+
+let signing = false;
+function signIn() { if (!signing) { signing = true; $('login').showModal(); } }
+async function login() {
+  try { await api('/api/login', {password: $('pw').value}); $('pw').value = ''; $('loginmsg').textContent = '';
+    signing = false; $('login').close(); refresh(); }
+  catch (e) { $('loginmsg').textContent = e.message; }
+}
+
+// Follow what happens. Reconnects by itself, for example after a phone wakes up.
+const wait = ms => new Promise(r => setTimeout(r, ms));
+let off = false;
+async function follow() {
+  let down = false;
+  while (!off) {
+    if (signing) { await wait(500); continue; }
+    const stop = new AbortController(); let timer;
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), 25000); };
+    try {
+      alive();
+      const r = await fetch(`/api/events?after=${seen}&run=${run}`, {headers: {'X-Local-Coder': '1'}, signal: stop.signal});
+      if (r.status === 401) signIn();
+      if (!r.ok) throw Error();
+      if (down) { down = false; status(''); refresh(); }
+      const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+      for (let buf = '';;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        alive(); buf += value; const lines = buf.split('\n'); buf = lines.pop();
+        for (const l of lines) if (l) { const ev = JSON.parse(l); seen = ev.n; show(ev); }
+      }
+    } catch (e) { if (!signing && !off) { down = true; status('Reconnecting…'); } }
+    clearTimeout(timer); await wait(1000);
+  }
+}
+async function send() {
+  const prompt = $('prompt').value.trim();
+  if (!prompt || busy) return;
+  $('prompt').value = ''; grow();
+  try { await api('/api/chat', {prompt}); } catch (e) { $('prompt').value = prompt; grow(); fail(e); }
+}
+function grow() { const t = $('prompt'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
+
+$('form').onsubmit = e => { e.preventDefault(); send(); };
+let warmed = 0;
+$('prompt').oninput = () => { grow();   // load the model while you are still typing
+  if (Date.now() - warmed > 300000) { warmed = Date.now(); api('/api/warm', {}).catch(() => {}); } };
+$('prompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
+$('stop').onclick = () => api('/api/stop', {}).catch(fail);
+$('new').onclick = () => api('/api/new', {}).catch(fail);
+$('folder').onchange = e => change({folder: e.target.value}).catch(fail);
+$('model').onchange = e => change({model: e.target.value}).catch(fail);
+$('gear').onclick = () => { say(''); refresh(); $('settings').showModal(); };
+$('close').onclick = () => $('settings').close();
+document.querySelectorAll('[data-key]').forEach(c => c.onchange = () => act(() => change({[c.dataset.key]: c.checked}), 'Saved.'));
+const setUsage = () => { const mode = document.querySelector('[name=mode]:checked').value;
+  act(() => change({usage: {mode, gpu: +$('gpu').value, cpu: +$('cpu').value}}), 'Saved. It applies from your next prompt.'); };
+document.querySelectorAll('[name=mode]').forEach(r => r.onchange = setUsage);
+for (const k of ['gpu', 'cpu']) { $(k).oninput = () => $(k + 'out').textContent = $(k).value + '%'; $(k).onchange = setUsage; }
+setInterval(async () => { if (!$('settings').open || document.hidden) return;
+  try { const u = await api('/api/usage'); $('meter').textContent = 'Right now: ' + [u.cpu !== undefined && `processor ${u.cpu}%`,
+    u.gpu && `${u.gpu.name} ${u.gpu.use}%, ${u.gpu.used} of ${u.gpu.total} GB, ${u.gpu.power} W`].filter(Boolean).join('; '); } catch (e) {} }, 2000);
+$('studio').onclick = () => act(() => api('/api/studio', {}), 'Installing. You can keep working.');
+$('savefolders').onclick = () => act(() => change({folders: $('folders').value.split('\n').map(f => f.trim()).filter(Boolean)}), 'Saved.');
+$('free').onclick = () => act(() => api('/api/free', {}), 'The model left the graphics card. It returns with your next prompt.');
+$('update').onclick = () => act(() => api('/api/update', {}));
+$('padd').onclick = () => act(async () => { await api('/api/plugins', {name: $('pname').value, command: $('pcmd').value});
+  $('pname').value = $('pcmd').value = ''; }, 'Added.');
+$('remote').onclick = () => act(() => change({remote: !state.remote, ...($('newpw').value && {password: $('newpw').value})})
+  .then(() => { $('newpw').value = ''; }), 'Saved.');
+$('improve').onclick = () => act(async () => { await api('/api/improve', {action: 'start'}); $('settings').close();
+  $('prompt').placeholder = 'What should I improve about myself?'; $('prompt').focus(); });
+$('install').onclick = () => act(() => api('/api/improve', {action: 'install'}), 'Installed. Restarting…');
+$('updatenow').onclick = () => act(() => api('/api/improve', {action: 'update'}), 'Installed. Restarting…');
+$('context').onchange = () => act(() => change({context: $('context').value === 'max' ? 'max' : +$('context').value}), 'Saved. It applies from your next prompt.');
+$('undo').onclick = () => act(() => api('/api/improve', {action: 'undo'}), 'Restarting with the previous version…');
+$('off').onclick = async () => {
+  if (!confirm('Turn Local Coder off? You can only start it again on the computer itself.')) return;
+  try { await api('/api/off', {}); off = true; document.body.replaceChildren(el('main', '', 'Local Coder is off. You can close this page.')); } catch (e) { fail(e); }
+};
+$('signin').onclick = login;
+$('pw').onkeydown = e => { if (e.key === 'Enter') login(); };
+$('login').oncancel = e => e.preventDefault();
+api('/api/state').then(draw).catch(e => signing || fail(e));
+follow();
+</script>
+</body>
+</html>

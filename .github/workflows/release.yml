@@ -1,0 +1,81 @@
+# Tests every change on Linux and Windows. When VERSION has a new number, it also publishes a release.
+name: Test and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m unittest discover tests
+
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -qy nsis
+      - name: Build the Windows setup
+        run: |
+          mkdir -p "$RUNNER_TEMP/out/Local Coder"
+          (cd setup && makensis -V2 -DOUT="$RUNNER_TEMP/out/Local Coder/LocalCoder-Setup.exe" setup.nsi)
+          cp HOW-TO-INSTALL.txt "$RUNNER_TEMP/out/Local Coder/"
+          git archive --prefix="Local Coder/local-coder/" HEAD | tar x -C "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out" && zip -qr LocalCoder-Windows.zip "Local Coder" && cp "Local Coder/LocalCoder-Setup.exe" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            ${{ runner.temp }}/out/LocalCoder-Setup.exe
+            ${{ runner.temp }}/out/LocalCoder-Windows.zip
+
+  try-setup:
+    needs: setup
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: got
+      - name: Install, start, use, turn off and remove it
+        shell: powershell
+        run: ./setup/try-setup.ps1 got/LocalCoder-Setup.exe
+
+  release:
+    needs: [test, try-setup]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: got
+      - run: |
+          tag="v$(cat VERSION)"
+          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag is already published."; exit 0; }
+          gh release create "$tag" got/LocalCoder-Setup.exe got/LocalCoder-Windows.zip \
+            --target "$GITHUB_SHA" --title "Local Coder $(cat VERSION)" --generate-notes

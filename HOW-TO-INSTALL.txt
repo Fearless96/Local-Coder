@@ -1,0 +1,88 @@
+HOW TO INSTALL LOCAL CODER ON WINDOWS
+=====================================
+
+YOU NEED
+  - Windows 10 or 11, 64-bit
+  - About 25 GB of free disk space
+  - Internet while installing. After that it works offline.
+  Made for: 32 GB memory, Ryzen 7 5800X, RTX 4090. A smaller PC gets a
+  smaller AI model.
+
+
+INSTALL
+  1. Right-click the .zip file, choose "Extract All", then "Extract".
+     Don't start the setup from inside the .zip.
+
+  2. Double-click LocalCoder-Setup.exe.
+     Windows may show a blue window, "Windows protected your PC". That is
+     because this setup has no paid signature. Only if you got the file
+     from a source you trust: click "More info", then "Run anyway".
+
+  3. Click Next and choose what you want:
+       Use less graphics memory   recommended
+       3D studio                  3D models, STL, landscapes, physics (1.5 GB)
+       AI model for this PC       needed to work, unless you already have
+                                  one in Ollama (up to 18 GB)
+
+  4. Click Install. A text window shows the progress. Leave it open.
+     - Say yes if Windows asks permission to install Python or Ollama.
+     - The AI model is a big download. How long it takes depends on your
+       internet.
+
+  5. Click Finish. Local Coder starts.
+
+
+USE
+  - Start it from the Start menu or the desktop.
+  - Type what you want, for example: "Make a snake game in Python".
+  - It asks before it changes files or runs commands. Read, then allow.
+  - Your projects are in Documents, in the folder Local Coder.
+  - "Settings" has the graphics card and processor usage, plug-ins, and
+    access from other devices.
+  - "Turn off" stops it. Closing the page alone does not.
+
+
+IF SOMETHING GOES WRONG
+  "winget is missing"
+      Install these two yourself, then run the setup again:
+        Python 3.13   https://www.python.org/downloads/
+        Ollama        https://ollama.com/download
+
+  Python or Ollama was installed but "not found"
+      Restart the PC and run the setup again.
+
+  The AI model did not download
+      Open the Start menu, type cmd, press Enter, and type:
+        ollama pull qwen3.6:27b
+      That is the model for a 24 GB graphics card such as the RTX 4090.
+
+  "Out of memory", or very slow answers
+      Close games and other programs that use the graphics card. In
+      Settings, choose "Fast".
+
+  Realistic pictures don't work
+      Install Blender from https://www.blender.org/download/
+
+  Something else
+      Copy the red or yellow text from the window and ask for help with it.
+
+
+UPDATE
+  Updates come by themselves from
+  https://github.com/Fearless96/Local-Coder and are installed when you
+  start Local Coder. You can switch that off in Settings.
+  You can also turn Local Coder off and run a newer LocalCoder-Setup.exe.
+  Your settings and projects stay. Changes that the bot made to its own
+  program are replaced by the new version.
+
+
+REMOVE
+  Windows Settings > Apps > Local Coder > Uninstall. It asks whether to keep
+  your settings. Your projects stay. Python and Ollama are separate programs
+  in the same list. AI models take the most space; before you remove Ollama,
+  delete them with:  ollama list   and   ollama rm NAME
+
+
+LINUX OR MAC
+  Install Python and Ollama from the addresses above, then run
+  ./install.sh in the folder "local-coder".

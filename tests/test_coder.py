@@ -1,0 +1,662 @@
+"""Run with: python -m unittest discover tests   (no model needed: Ollama is faked)"""
+import http.client
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP))
+# Never touch the real settings of the person running the tests.
+_home = tempfile.TemporaryDirectory()
+os.environ["LOCAL_CODER_HOME"] = _home.name
+import access  # noqa: E402
+import coder  # noqa: E402
+import plugins  # noqa: E402
+import programs  # noqa: E402
+import studio  # noqa: E402
+import updates  # noqa: E402
+import upgrade  # noqa: E402
+import usage  # noqa: E402
+from common import HOME, Config, ToolError  # noqa: E402
+
+
+def call(name, /, **args):
+    return {"content": "", "tool_calls": [{"function": {"name": name, "arguments": args}}]}
+
+
+class FakeOllama(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        self.script, self.requests, self.tools_ok = [], [], True
+        self.other, self.caps = [], []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, code, *objs):
+                self.send_response(code)
+                self.end_headers()
+                for o in objs:
+                    self.wfile.write(json.dumps(o).encode() + b"\n")
+
+            def do_GET(self):
+                self.send(200, {"models": [{"name": "fake-coder:1b"}, {"name": "big:cloud"},
+                                           {"name": "x", "remote_host": "https://ollama.com"}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path != "/api/chat":
+                    outer.other.append((self.path, body))
+                    return self.send(200, {"capabilities": outer.caps, "status": "success",
+                                           "model_info": {"x.block_count": 40, "x.context_length": 100000}})
+                if "tools" in body and not outer.tools_ok:
+                    return self.send(400, {"error": "fake does not support tools"})
+                outer.requests.append(body)
+                msg = outer.script.pop(0)
+                if msg == "slow":
+                    time.sleep(5)
+                    return
+                self.send(200, {"message": msg}, {"message": {}, "done": True,
+                                                  "done_reason": msg.pop("reason", "stop")})
+
+        super().__init__(("127.0.0.1", 0), H)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "project"
+        self.root.mkdir()
+        self.fake = FakeOllama()
+        self.addCleanup(self.fake.server_close)
+        self.addCleanup(self.fake.shutdown)
+        self.agent = coder.Agent(coder.Ollama(f"http://127.0.0.1:{self.fake.server_port}"),
+                                 self.root, "fake-coder:1b",
+                                 config=Config(Path(tmp.name) / "config.json"))
+        self.agent.installed = ["python 3"]
+        self.agent.begin()
+        self.events, self.asked = [], []
+
+    def run_agent(self, *script, yes=True):
+        self.fake.script[:] = script
+        self.agent.run("do it", self.events.append, lambda r: self.asked.append(r) or yes)
+
+    def results(self):
+        return [m["content"] for m in self.agent.messages if m["role"] == "tool"]
+
+
+class AgentTests(Base):
+    def test_write_edit_run(self):
+        py = f'"{sys.executable}"'
+        self.run_agent(call("write_file", path="src/a.py", content="print('one')\n"),
+                       call("edit_file", path="src/a.py", old_text="one", new_text="two"),
+                       call("run_command", command=f"{py} src/a.py"),
+                       {"content": "Done."})
+        self.assertEqual((self.root / "src/a.py").read_text(), "print('two')\n")
+        self.assertIn("exit code 0\ntwo", self.results()[2])
+        self.assertEqual(len(self.asked), 3)
+
+    def test_decline_changes_nothing(self):
+        self.run_agent(call("write_file", path="a", content="x"),
+                       call("run_command", command="echo hi > b"), {"content": "ok"}, yes=False)
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertTrue(all("declined" in r for r in self.results()))
+
+    def test_auto_edit_still_asks_for_commands_and_git(self):
+        self.agent.config['auto_edit'] = True
+        self.run_agent(call("write_file", path="a", content="x"),
+                       call("write_file", path=".git/hooks/pre-commit", content="x"),
+                       call("run_command", command="echo hi"), {"content": "ok"})
+        self.assertEqual([a["title"] for a in self.asked], [".git/hooks/pre-commit", "echo hi"])
+
+    def test_stays_in_folder(self):
+        secret = self.root.parent / "secret"
+        secret.write_text("s3cret")
+        steps = [call("read_file", path="../secret"), call("read_file", path=str(secret)),
+                 call("write_file", path="../new", content="x")]
+        try:
+            (self.root / "link").symlink_to(secret)
+            steps += [call("read_file", path="link"), call("search", pattern="s3cret")]
+        except OSError:
+            pass
+        self.run_agent(*steps, {"content": "ok"})
+        self.assertNotIn("s3cret", "".join(self.results()))
+        self.assertFalse((self.root.parent / "new").exists())
+
+    def test_bad_calls_are_reported_to_model(self):
+        (self.root / "a").write_text("x x")
+        self.run_agent(call("nope"), call("read_file"), call("read_file", path="missing"),
+                       call("edit_file", path="a", old_text="x", new_text="y"), {"content": "ok"})
+        self.assertTrue(all(r.startswith("Error") for r in self.results()), self.results())
+        self.assertIn("2 times", self.results()[3])
+
+    def test_tool_call_written_as_text(self):
+        text = 'Sure.\n```json\n{"name": "write_file", "arguments": {"path": "a", "content": "{}"}}\n```'
+        self.run_agent({"content": text}, {"content": "ok"})
+        self.assertEqual((self.root / "a").read_text(), "{}")
+        self.assertIn({"type": "text_done", "text": "Sure."}, self.events)
+
+    def test_ordinary_json_is_not_a_call(self):
+        text = 'Config: ```json\n{"name": "app", "arguments": {}}\n``` and {broken'
+        self.assertEqual(coder.find_text_calls(text), ([], text))
+
+    def test_model_without_tool_support(self):
+        self.fake.tools_ok = False
+        self.run_agent({"content": '{"name": "list_files", "arguments": {}}'}, {"content": "ok"})
+        self.assertIn("run_command", self.fake.requests[0]["messages"][0]["content"])
+        self.assertIn("<tool_response>", self.fake.requests[1]["messages"][-1]["content"])
+        self.assertNotIn("note", self.fake.requests[1]["messages"][-1])
+
+    def test_qwen25_stops_after_first_call(self):
+        self.agent.model = "qwen2.5-coder:7b"
+        one = '<tool_call>\n{"name": "write_file", "arguments": {"path": "a", "content": "%s"}}\n</tool_call>\n'
+        self.run_agent({"content": "On it.\n" + one % "first" + one % "second"}, {"content": "a < b"})
+        self.assertNotIn("tools", self.fake.requests[0])
+        self.assertEqual((self.root / "a").read_text(), "first")
+        self.assertEqual(len(self.asked), 1)
+        text = "".join(e["text"] for e in self.events if e["type"] == "text")
+        self.assertEqual(text, "On it.\na < b")
+
+    def test_broken_call_is_retried(self):
+        self.agent.model = "qwen2.5-coder:7b"
+        self.run_agent({"content": '<tool_call>\n{"name": "write_file", oops}\n</tool_call>'},
+                       {"content": "ok"})
+        self.assertIn("not valid JSON", self.fake.requests[1]["messages"][-1]["content"])
+
+    def test_stuck_model_is_stopped(self):
+        self.run_agent(*[call("list_files")] * 10)
+        self.assertIn("repeating", self.events[-1]["text"])
+
+    def test_long_history_fits(self):
+        a = self.agent
+        a.ctx = 16384
+        for i in range(30):
+            a.messages += [{"role": "user", "content": f"q{i}"},
+                           {"role": "assistant", "content": "z" * 2000}]
+        a.messages.append({"role": "user", "content": "now"})
+        for i in range(12):
+            a.messages += [dict(call("write_file", path="a", content="y" * 3000), role="assistant"),
+                           {"role": "tool", "content": "t" * 3000}]
+        out = a.fit()
+        self.assertLess(len(json.dumps(out)), a.ctx * 3)
+        self.assertEqual((out[0]["role"], out[1]["content"]), ("system", "now"))
+        self.assertEqual(out[2]["role"], "assistant")
+        self.assertEqual(out[-1], a.messages[-1])
+        # Nothing more is cut at the next step, so the model can reuse what it has read.
+        a.messages += [{"role": "assistant", "content": "short"}]
+        self.assertEqual(a.fit()[:len(out)], out)
+
+    def test_no_limit_on_answer_or_steps(self):
+        self.run_agent({"content": "one ", "reason": "length"}, {"content": "two ", "reason": "length"},
+                       {"content": "three"})
+        self.assertEqual(self.agent.messages[-1]["content"], "one two three")
+        self.assertEqual(self.fake.requests[-1]["messages"][-1], {"role": "assistant", "content": "one two "})
+        self.assertEqual("".join(e["text"] for e in self.events if e["type"] == "text"), "one two three")
+        self.run_agent(*[call("search", pattern=f"p{i}") for i in range(120)], {"content": "finished"})
+        self.assertEqual(self.agent.messages[-1]["content"], "finished")
+
+    def test_step_that_is_too_long_is_split(self):
+        self.agent.config["auto_edit"] = True
+        self.run_agent({"content": "", "reason": "length"}, call("write_file", path="a", content="1\n"),
+                       call("write_file", path="a", content="2\n", append=True), {"content": "ok"})
+        self.assertIn("smaller steps", self.fake.requests[1]["messages"][-1]["content"])
+        self.assertEqual((self.root / "a").read_text(), "1\n2\n")
+
+    def test_going_in_circles_is_stopped(self):
+        self.run_agent(*[call("search", pattern=p) for p in "abababab"])
+        self.assertIn("repeating", self.events[-1]["text"])
+        self.run_agent(*[{"content": "again " * 100, "reason": "length"} for _ in range(9)])
+        self.assertIn("repeating", self.events[-1]["text"])
+
+    def test_old_part_of_chat_is_summarised(self):
+        self.agent.messages = [{"role": r, "content": f"{r} {i} " + "z" * 2000}
+                               for i in range(20) for r in ("user", "assistant")]
+        self.run_agent({"content": "They like tabs."}, {"content": "ok"})
+        asked, answered = self.fake.requests
+        self.assertIn("user 0", asked["messages"][1]["content"])
+        self.assertIn("They like tabs.", answered["messages"][0]["content"])
+        self.assertEqual(answered["messages"][-1]["content"], "do it")
+        self.agent.reset()
+        self.run_agent({"content": "ok"})
+        self.assertNotIn("tabs.", self.fake.requests[-1]["messages"][0]["content"])
+
+    def test_context_setting(self):
+        for value, want in ((0, 8192), (65536, 65536), (262144, 100000), ("max", 100000)):
+            self.agent.config["context"] = value
+            self.run_agent({"content": "ok"})
+            self.assertEqual(self.fake.requests[-1]["options"]["num_ctx"], want)
+
+    def test_cancel_model_and_command(self):
+        for script in (["slow"], [call("run_command", command="sleep 20 || ping -n 20 127.0.0.1")]):
+            threading.Timer(0.6, self.agent.cancel.set).start()
+            t = time.time()
+            self.run_agent(*script)
+            self.assertLess(time.time() - t, 3)
+            self.assertEqual(self.events[-1]["text"], "Stopped.")
+
+    def test_command_timeout(self):
+        out = self.agent.ws.run_command("sleep 20 || ping -n 20 127.0.0.1", threading.Event(), 0.5)
+        self.assertIn("stopped after", out)
+
+    def test_crlf_kept(self):
+        (self.root / "w").write_bytes(b"a\r\nb\r\nc\r\n")
+        self.run_agent(call("edit_file", path="w", old_text="a\nb", new_text="x\ny"), {"content": "ok"})
+        self.assertEqual((self.root / "w").read_bytes(), b"x\r\ny\r\nc\r\n")
+
+    def test_cloud_models_hidden(self):
+        self.assertEqual(self.agent.ollama.models(), ["fake-coder:1b"])
+
+
+    def test_other_folders_and_backup(self):
+        other = self.root.parent / "other"
+        other.mkdir()
+        (other / "app.ini").write_text("a=1")
+        step = call("edit_file", path=str(other / "app.ini"), old_text="1", new_text="2")
+        self.run_agent(step, {"content": "ok"})
+        self.assertEqual((other / "app.ini").read_text(), "a=1")
+        self.agent.ws = coder.Workspace(self.root, [other])
+        self.run_agent(step, {"content": "ok"})
+        self.assertEqual((other / "app.ini").read_text(), "a=2")
+        self.assertIn("a=1", [p.read_text() for p in (HOME / "backups").iterdir()])
+
+    def test_own_settings_always_ask(self):
+        self.agent.config["auto_edit"] = True
+        HOME.mkdir(exist_ok=True)
+        self.agent.ws = coder.Workspace(self.root, [HOME])
+        self.run_agent(call("write_file", path=str(HOME / "plugins.json"), content="{}"),
+                       {"content": "ok"}, yes=False)
+        self.assertEqual(len(self.asked), 1)
+        self.assertFalse((HOME / "plugins.json").exists())
+
+    def test_remember(self):
+        self.addCleanup(lambda: coder.NOTES.unlink(missing_ok=True))
+        self.run_agent(call("remember", note="Use tabs."), {"content": "ok"})
+        self.run_agent({"content": "ok"})
+        self.assertIn("- Use tabs.", self.fake.requests[-1]["messages"][0]["content"])
+
+    def test_adult_setting(self):
+        self.run_agent({"content": "ok"})
+        self.assertNotIn("Explicit", self.fake.requests[-1]["messages"][0]["content"])
+        self.agent.config["adult"] = True
+        self.run_agent({"content": "ok"})
+        prompt = self.fake.requests[-1]["messages"][0]["content"]
+        self.assertIn("Explicit", prompt)
+        self.assertIn("under 18", prompt)
+
+    def test_thinking_only_where_supported(self):
+        self.run_agent({"content": "ok"})
+        self.assertNotIn("think", self.fake.requests[-1])
+        self.fake.caps, self.agent.known = ["thinking"], {}
+        self.run_agent({"content": "ok"})
+        self.assertIs(self.fake.requests[-1]["think"], False)
+
+    def test_offline_setting_removes_online_tools(self):
+        names = lambda: {t["function"]["name"] for t in self.agent.specs}
+        self.assertIn("read_web", names())
+        self.agent.config["online"] = False
+        self.agent.begin()
+        self.assertFalse({"read_web", "package_info"} & names())
+
+    def test_usage(self):
+        def sent(value):
+            self.agent.config["usage"] = usage.check(value)
+            self.run_agent({"content": "ok"})
+            return self.fake.requests[-1]["options"]
+        self.assertFalse({"num_gpu", "num_thread"} & set(sent({"mode": "fast"})))
+        got = sent({"mode": "balanced"})
+        self.assertEqual((got["num_gpu"], got["num_thread"]), (30, max(round(usage.cores() / 2), 1)))
+        self.assertEqual(sent({"mode": "custom", "gpu": 0, "cpu": 100})["num_gpu"], 0)
+        for bad in ({"mode": "x"}, {"mode": "custom", "gpu": 101, "cpu": 5}, {"mode": "custom", "gpu": True, "cpu": 5}, 3):
+            self.assertRaises(ToolError, usage.check, bad)
+
+    def test_without_studio_the_model_knows(self):
+        ready, studio.installed = studio.installed, lambda: False
+        try:
+            self.run_agent({"content": "ok"})
+        finally:
+            studio.installed = ready
+        self.assertIn("Install the 3D studio", self.fake.requests[-1]["messages"][0]["content"])
+
+    def test_profiles(self):
+        self.assertEqual(coder.choose_profile(32, 24)[:2], ("qwen3.6:27b", 32768))
+        self.assertEqual(coder.choose_profile(8, 0)[0], "qwen2.5-coder:3b")
+
+
+MCP = """
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    p = m.get("params", {})
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}}
+    elif m["method"] == "tools/list":
+        r = {"tools": [{"name": "add", "description": "Add", "inputSchema": {"type": "object",
+             "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}},
+             {"name": "die", "inputSchema": {"type": "object"}}]}
+    elif p["name"] == "die": sys.exit()
+    else: r = {"content": [{"type": "text", "text": str(p["arguments"]["a"] + p["arguments"]["b"])}]}
+    print("noise", flush=True)
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+"""
+
+
+class PluginTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.home = self.root.parent / "home"
+        (self.home / "plugins").mkdir(parents=True)
+        (self.home / "mcp.py").write_text(MCP)
+        self.plug = plugins.Plugins(self.home)
+        self.addCleanup(self.plug.stop)
+        self.agent.plugins = self.plug
+        self.conf = {"calc": {"command": sys.executable, "args": [str(self.home / "mcp.py")]}}
+
+    def test_mcp(self):
+        self.plug.save({**self.conf, "bad": {"command": "no-such-program"}, "web": {"url": "https://x"},
+                        "off": {"command": "x", "disabled": True}})
+        self.plug.load()
+        self.assertEqual(set(self.plug.errors), {"bad", "web"})
+        self.run_agent(call("calc__add", a=2, b=3), call("calc__die"), {"content": "ok"})
+        self.assertEqual(self.results()[0], "5")
+        self.assertIn("stopped", self.results()[1])
+        self.assertEqual([a["title"] for a in self.asked], ["calc: add", "calc: die"])
+
+    def test_trusted_does_not_ask(self):
+        self.conf["calc"]["trusted"] = True
+        self.plug.save(self.conf)
+        self.plug.load()
+        self.run_agent(call("calc__add", a=2, b=3), {"content": "ok"})
+        self.assertEqual((self.results(), self.asked), (["5"], []))
+
+    def test_python_plugin(self):
+        (self.home / "plugins" / "greet.py").write_text(
+            'def greet(name: str, times: int = 1):\n    "Say hello."\n    return f"Hello {name}" * times\n'
+            'TOOLS = [greet]\n')
+        (self.home / "plugins" / "broken.py").write_text("oops(")
+        self.plug.load()
+        self.assertEqual(set(self.plug.errors), {"broken"})
+        self.run_agent(call("greet", name="Bo", times=2), call("greet"), {"content": "ok"})
+        self.assertEqual(self.results()[0], "Hello BoHello Bo")
+        self.assertIn("needs the argument name", self.results()[1])
+
+
+@unittest.skipUnless(studio.installed(), "the 3D studio is not installed")
+class StudioTests(Base):
+    def make(self, tool, yes=True, **args):
+        self.run_agent(call(tool, **args), {"content": "ok"}, yes=yes)
+        return self.results()[-1]
+
+    def test_model(self):
+        out = self.make("make_3d_model", name="My Box!", code="result = box(20, 10, 5) - cylinder(20, 2)")
+        self.assertIn("20.0 x 10.0 x 5.0 mm", out)
+        self.assertIn("Stands by itself", out)
+        data = (self.root / "models" / "my-box.stl").read_bytes()
+        self.assertEqual(len(data), 84 + 50 * int.from_bytes(data[80:84], "little"))
+        self.assertEqual([e["view"] for e in self.events if e.get("view")], ["models/my-box.stl"])
+        self.assertIn("result = box", self.asked[0]["detail"])
+
+    def test_model_always_asks_and_reports_errors(self):
+        self.agent.config["auto_edit"] = True
+        self.assertIn("declined", self.make("make_3d_model", yes=False, name="a", code="result = box(1,1,1)"))
+        self.assertIn("NameError", self.make("make_3d_model", name="a", code="result = nope(1)"))
+        self.assertIn("empty", self.make("make_3d_model", name="a", code="result = box(1,1,1) - box(5,5,5)"))
+        self.assertFalse((self.root / "models").exists())
+
+    def test_physics_matches_theory(self):
+        self.agent.config["auto_edit"] = True
+        out = self.make("simulate_physics", name="fall", gravity=9.81, seconds=1.5, objects=[
+            {"name": "ball", "shape": "sphere", "size": [0.1], "position": [0, 0, 5.1]}])
+        self.assertIn("first contact at 1.010 s at 9.90 m/s", out)      # sqrt(2h/g), sqrt(2gh)
+        self.assertEqual(self.asked, [])
+        self.assertIn("ball with radius 0.1 m, 4.19 kg", out)
+        self.assertNotIn("WARNING", out)
+        self.assertIn("32.9 kg", self.make("simulate_physics", name="moon", gravity=1.62, seconds=.1, objects=[
+            {"shape": "sphere", "size": [.1], "position": [0, 0, 5], "material": "Steel"}]))
+        self.assertIn("no solid material", self.make("simulate_physics", name="x", gravity=9.81, seconds=.1, objects=[
+            {"shape": "sphere", "size": [5], "position": [0, 0, 20], "mass": 4}]))
+        self.assertIn("No such STL", self.make("simulate_physics", name="x", gravity=9.81, objects=[
+            {"shape": "mesh", "file": "../../secret.stl"}]))
+
+    def test_world_is_repeatable(self):
+        self.agent.config["auto_edit"] = True
+        for name in ("one", "two"):
+            self.make("make_world", name=name, landscape="desert", seed=3)
+        a, b = [(self.root / "worlds" / n / "height.bin").read_bytes() for n in ("one", "two")]
+        self.assertEqual((a == b, len(a)), (True, 513 * 513 * 4))
+
+
+class OtherTests(unittest.TestCase):
+    def test_program_commands(self):
+        cmd = programs.manager_command("winget", "update", "Mozilla.Firefox & del x")
+        self.assertIn("Mozilla.Firefox & del x", cmd)       # one argument, never a command
+        self.assertIn("--all", programs.manager_command("winget", "update"))
+        self.assertRaises(ToolError, programs.manager_command, "brew", "update", "--force")
+        self.assertIsNone(programs.programs_ask({"action": "list"}))
+        self.assertIn("ALL", programs.programs_ask({"action": "update"}))
+        self.assertIsNone(programs.control_ask({"action": "read", "window": "x"}))
+        self.assertIn("Send", programs.control_ask({"action": "click", "target": "Send", "window": "Mail"}))
+
+    def test_web_page_text(self):
+        page = updates.PageText()
+        page.feed("<head><title>x</title></head><h1>Hi</h1><script>bad()</script><p>a &amp; b</p>")
+        text = "".join(page.out)
+        self.assertIn("# Hi", text)
+        self.assertIn("a & b", text)
+        self.assertNotIn("bad", text)
+
+    def test_upgrade_needs_passing_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp, old = Path(tmp), (upgrade.HERE, upgrade.NEXT, upgrade.PREVIOUS)
+            app = tmp / "app"
+            (app / "tests").mkdir(parents=True)
+            (app / "coder.py").write_text("X = 1")
+            (app / "tests" / "test_x.py").write_text(
+                "import sys, unittest\nsys.path.insert(0, '.')\nimport coder\n"
+                "class T(unittest.TestCase):\n    def test(self): self.assertTrue(coder.X)\n")
+            upgrade.HERE, upgrade.NEXT, upgrade.PREVIOUS = app, tmp / "next", tmp / "previous"
+            try:
+                new = upgrade.start()
+                (new / "coder.py").write_text("X = 0")
+                (new / "tests" / "test_x.py").write_text("")     # can't cheat by gutting the tests
+                self.assertRaises(ToolError, upgrade.install)
+                self.assertEqual((app / "coder.py").read_text(), "X = 1")
+                (new / "coder.py").write_text("X = 2")
+                upgrade.install()
+                self.assertEqual((app / "coder.py").read_text(), "X = 2")
+                upgrade.undo()
+                self.assertEqual((app / "coder.py").read_text(), "X = 1")
+            finally:
+                upgrade.HERE, upgrade.NEXT, upgrade.PREVIOUS = old
+
+
+class UpdateTests(unittest.TestCase):
+    """Updates from GitHub, with a stand-in for GitHub."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        for name in ("NEXT", "PREVIOUS", "UPDATE", "SKIP"):
+            self.patch(name, self.tmp / name)
+        self.patch("HERE", self.tmp / "app")
+        self.patch("download", self.download)
+        self.release("1.0.0", self.tmp / "app")
+
+    def patch(self, name, value):
+        self.addCleanup(setattr, upgrade, name, getattr(upgrade, name))
+        setattr(upgrade, name, value)
+
+    def release(self, version, folder, works=True):
+        (folder / "tests").mkdir(parents=True, exist_ok=True)
+        (folder / "VERSION").write_text(version + "\n")
+        (folder / "coder.py").write_text(f"X = '{version}'")
+        (folder / "tests" / "test_x.py").write_text(
+            f"import unittest\nclass T(unittest.TestCase):\n    def test(self): self.assertTrue({works})\n")
+
+    def publish(self, version, works=True):
+        self.release(version, self.tmp / "github" / "Local-Coder-main", works)
+
+    def download(self, url, limit=0):
+        self.assertIn("Fearless96/Local-Coder", url)
+        if url.endswith("/VERSION"):
+            return (self.tmp / "github" / "Local-Coder-main" / "VERSION").read_bytes()
+        return Path(shutil.make_archive(str(self.tmp / "z"), "zip", self.tmp / "github")).read_bytes()
+
+    def code(self):
+        return (self.tmp / "app" / "coder.py").read_text()
+
+    def test_update_and_back(self):
+        self.publish("1.0.0")
+        self.assertIn("newest", upgrade.check())
+        self.assertRaises(ToolError, upgrade.update)
+        self.publish("1.10.0")
+        self.assertIn("1.10.0 is downloaded", upgrade.check())
+        self.assertEqual((self.code(), upgrade.ready()), ("X = '1.0.0'", (1, 10, 0)))
+        upgrade.changed().touch()
+        upgrade.update()
+        self.assertEqual((self.code(), upgrade.ready(), upgrade.changed().exists()), ("X = '1.10.0'", None, False))
+        upgrade.undo()
+        self.assertEqual((self.code(), upgrade.changed().exists()), ("X = '1.0.0'", True))
+        self.assertIn("skipped", upgrade.check())
+        self.assertIn("downloaded", upgrade.check(again=True))
+
+    def test_broken_release_is_not_installed(self):
+        self.publish("2.0.0", works=False)
+        self.assertRaisesRegex(ToolError, "fails its tests", upgrade.check)
+        self.assertIsNone(upgrade.ready())
+        self.assertIn("skipped", upgrade.check())
+        self.publish("2.0.1")
+        self.assertIn("2.0.1 is downloaded", upgrade.check())
+
+    def test_older_or_odd_versions(self):
+        for v in ("0.9.0", "1.0"):
+            self.publish(v)
+            try:
+                self.assertIn("newest", upgrade.check())
+            except ToolError as e:
+                self.assertIn("unexpected", str(e))
+            self.assertIsNone(upgrade.ready())
+
+
+class WebTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.app = coder.App(self.agent)
+        self.srv = coder.make_server(self.app, 0)
+        self.port = self.srv.server_port
+        self.main = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.main.start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+
+    def req(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        c.request(method, path, None if body is None else json.dumps(body),
+                  {"X-Local-Coder": "1", **(headers or {})})
+        return c.getresponse()
+
+    def events_until(self, kind, after=0, run="", headers=None):
+        seen = []
+        for line in self.req("GET", f"/api/events?after={after}&run={run}", headers=headers):
+            seen.append(json.loads(line))
+            if seen[-1]["type"] == kind and seen[-1].get("on") is not True:
+                return seen
+
+    def test_other_sites_are_refused(self):
+        plain = {"X-Local-Coder": "0"}
+        self.assertEqual(self.req("GET", "/", headers=plain).status, 200)
+        self.assertEqual(self.req("GET", "/api/state", headers=plain).status, 403)
+        self.assertEqual(self.req("POST", "/api/chat", {"prompt": "x"}, plain).status, 403)
+        self.assertEqual(self.req("GET", "/", headers={"Host": f"evil.example:{self.port}"}).status, 403)
+
+    def test_work_continues_when_page_closes(self):
+        self.fake.script[:] = [call("write_file", path="a", content="hi"), {"content": "Done."}]
+        self.assertEqual(self.req("POST", "/api/chat", {"prompt": "go"}).status, 200)
+        first = self.events_until("approve")           # this page now closes
+        self.assertFalse((self.root / "a").exists())
+        self.assertEqual(self.req("POST", "/api/settings", {"folder": "/"}).status, 400)
+        self.assertEqual(self.req("POST", "/api/approve", {"id": "x", "yes": True}).status, 400)
+        ask = self.events_until("approve")[-1]         # another device picks it up
+        self.assertEqual(self.req("POST", "/api/approve", {"id": ask["id"], "yes": True}).status, 200)
+        rest = self.events_until("busy", first[-1]["n"], first[0]["run"])
+        self.assertFalse(rest[0]["fresh"])
+        self.assertEqual((self.root / "a").read_text(), "hi")
+        kinds = [e["type"] for e in self.events_until("busy")]
+        self.assertEqual(kinds, ["hello", "user", "text_done", "tool", "answered", "text_done", "busy"]
+                         if kinds.index("tool") < kinds.index("answered") else
+                         ["hello", "user", "text_done", "answered", "tool", "text_done", "busy"])
+
+    def test_remote_needs_password(self):
+        class Fake(access.Access):
+            def _tailscale(self, *args):
+                return json.dumps({"BackendState": "Running", "Self": {"DNSName": "pc.tail1.ts.net."}})
+        self.app.access = Fake(self.agent.config)
+        away = {"Host": "pc.tail1.ts.net:8443"}
+        self.assertEqual(self.req("GET", "/", headers=away).status, 403)
+        self.assertEqual(self.req("POST", "/api/settings", {"remote": True}).status, 400)
+        self.assertEqual(self.req("POST", "/api/settings", {"remote": True, "password": "short"}).status, 400)
+        r = self.req("POST", "/api/settings", {"remote": True, "password": "correct horse"})
+        self.assertEqual(r.status, 200)
+        mine = {"Cookie": r.getheader("Set-Cookie").split(";")[0]}
+        self.assertEqual(self.req("GET", "/api/state", headers=mine).status, 200)
+        # Without a sign-in nothing works, not even when claiming to be this computer.
+        for host in (away, {}):
+            for m, p, b in (("GET", "/api/state", None), ("GET", "/api/events", None),
+                            ("POST", "/api/chat", {"prompt": "x"}), ("POST", "/api/off", {})):
+                self.assertEqual(self.req(m, p, b, host).status, 401, p)
+        r = self.req("POST", "/api/login", {"password": "correct horse"}, away)
+        cookie = r.getheader("Set-Cookie")
+        self.assertTrue("Secure" in cookie and "HttpOnly" in cookie)
+        self.assertEqual(self.req("GET", "/api/state", headers={**away, "Cookie": cookie.split(";")[0]}).status, 200)
+        text = self.agent.config.path.read_text()
+        self.assertNotIn("correct horse", text)
+        self.assertNotIn(cookie.split(";")[0].split("=")[1], text)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.agent.config.path.stat().st_mode), 0o600)
+        for _ in range(5):
+            self.req("POST", "/api/login", {"password": "guess"}, away)
+        self.assertIn("Too many", json.load(self.req("POST", "/api/login", {"password": "correct horse"}, away))["error"])
+
+    def test_files_for_the_viewer(self):
+        (self.root / "a.stl").write_bytes(b"x")
+        (self.root / "code.py").write_text("x")
+        (self.root.parent / "out.stl").write_bytes(b"x")
+        get = lambda p, h=None: self.req("GET", "/api/file?path=" + p, headers=h).status
+        self.assertEqual([get("a.stl"), get("code.py"), get("../out.stl"), get("gone.stl")], [200, 404, 404, 404])
+        self.assertEqual(get("a.stl", {"X-Local-Coder": "0"}), 403)
+        for page in ("/view?file=a.stl", "/vendor/three.js"):
+            self.assertEqual(self.req("GET", page, headers={"X-Local-Coder": "0"}).status, 200)
+
+    def test_bad_folder(self):
+        r = self.req("POST", "/api/settings", {"folder": str(self.root / "nope")})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(self.agent.ws.root, self.root)
+
+    def test_turn_off(self):
+        self.assertEqual(self.req("POST", "/api/off", {}).status, 200)
+        self.main.join(5)
+        self.assertFalse(self.main.is_alive())
+
+    def test_page_only_uses_known_addresses(self):
+        import re
+        page, source = (APP / "index.html").read_text("utf-8"), (APP / "coder.py").read_text("utf-8")
+        for path in set(re.findall(r"/api/\w+", page)):
+            self.assertIn(f'"{path}"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()
