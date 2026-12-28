@@ -22,7 +22,9 @@ LANGUAGES = {"python": "Python", "nodejs": "Node.js", "go": "Go", "rust": "Rust"
              "oracle-jdk": "Java", "dotnet": ".NET", "php": "PHP", "ruby": "Ruby",
              "kotlin": "Kotlin", "react": "React", "angular": "Angular", "django": "Django"}
 VERSION_FLAG = {"go": ["version"], "java": ["-version"], "javac": ["-version"], "zig": ["version"],
-                "lua": ["-v"], "kotlinc": ["-version"], "scala": ["-version"]}
+                "lua": ["-v"], "nasm": ["-v"], "fpc": ["-iV"],
+                "powershell": ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"],
+                "kotlinc": ["-version"], "scala": ["-version"]}
 DAY = 86400
 
 
@@ -146,7 +148,7 @@ class Updater:
     def __init__(self, ollama, config, home=HOME):
         self.ollama, self.config = ollama, config
         self.file = home / "versions.json"
-        self.stop, self.status = threading.Event(), ""
+        self.stop, self.status, self.one = threading.Event(), "", threading.Lock()
         try:
             self.known = json.loads(self.file.read_text("utf-8"))
         except (OSError, ValueError):
@@ -173,8 +175,23 @@ class Updater:
             raise ToolError(errors[0])
         self.known.update(versions=found, date=datetime.date.today().isoformat())
 
+    def look(self):
+        """The button: only looks for a new Local Coder, so the answer comes quickly."""
+        if not self.one.acquire(blocking=False):
+            raise ToolError("Already checking. Try again in a minute.")
+        try:
+            note = upgrade.check(again=True)
+            self.status = time.strftime("%d %b %H:%M: ") + note
+            return note
+        finally:
+            self.one.release()
+
     def check(self, model, again=False):
         """Returns a line for the user about what happened."""
+        with self.one:
+            return self.check_all(model, again)
+
+    def check_all(self, model, again):
         notes = []
         try:
             notes.append(upgrade.check(again))

@@ -14,7 +14,8 @@ the setup program yourself, run `makensis setup.nsi` in `setup` ([NSIS](https://
 **Linux and Mac:** install [Python 3.9+](https://www.python.org/downloads/) and
 [Ollama](https://ollama.com/download), then run `./install.sh`. To remove: `./install.sh --uninstall`.
 
-To update, run the installer of the newer version. Your settings stay.
+To update, press **Updates** at the top of the page, or run the installer of the newer version. It turns
+an older copy that is still running off first. Your settings stay.
 
 **Models.** With an RTX 4090 and 32 GB of memory:
 
@@ -62,6 +63,16 @@ Under Settings you choose how much it may use, and see the current load:
 - There is no limit on tokens, the length of an answer or the number of steps. An answer that fills
   the model's memory is continued by itself. When a chat gets very long, its oldest part is
   summarised, so details from it can get lost; the files in your project are always read fresh.
+- Short prompts are fine: "make snake", "fix it", with typos, in any human language it knows. It
+  fills in the rest and tells you what it chose.
+- Attach files with the button, by dragging them onto the page or by pasting a picture. They go in
+  `attachments` in your project. It reads code and text, PDF, Word, Excel, PowerPoint and
+  OpenDocument files, and pictures if the model can see (`qwen3.6:27b` can). Scanned PDFs hold no
+  text, so send those as pictures.
+- **Choose folder** at the top sets where files are saved. The shortcut opens that folder again next
+  time. The bot's own settings and backups stay in `.local-coder` in your user folder.
+- Dark mode: press the button at the top. Settings can also follow the colours of the device. Each
+  device remembers its own choice.
 - If a single step does not fit, such as one very long file, it goes on by itself: in smaller parts,
   and with a memory that doubles up to what the model can do. That is slower, and lasts until you
   start a new chat.
@@ -175,6 +186,7 @@ Tests of the 3D studio run only when it is installed.
 
 ## Third-party software
 
+`vendor/pypdf` and `vendor/typing_extensions` read PDF files (BSD and PSF licence, inside each file).
 `vendor/three.js` is [three.js](https://threejs.org) (MIT licence, included). The 3D studio
 downloads NumPy, SciPy, trimesh, Manifold, MuJoCo and Blender, each under its own open licence.
 The Windows setup also installs [Python](https://www.python.org) (PSF licence) and

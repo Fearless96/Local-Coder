@@ -33,13 +33,17 @@ def start():
     return NEXT
 
 
-def test(folder, tests=None):
+# A version from GitHub passed every test there, on Windows too. Here it must start, answer and update.
+QUICK = ["-k", "WebTests", "-k", "UpdateTests"]
+
+
+def test(folder, tests=None, only=None):
     """Run the tests against a version, always using the trusted copy of the tests."""
     with tempfile.TemporaryDirectory() as tmp:
         trial = Path(tmp) / "app"
         copy_app(folder, trial)
         copy_app(tests or HERE / "tests", trial / "tests")
-        return run_process([sys.executable, "-m", "unittest", "discover", "tests"], timeout=180,
+        return run_process([sys.executable, "-m", "unittest", "discover", "tests", *(only or [])], timeout=180,
                            cwd=trial, env={"LOCAL_CODER_HOME": str(Path(tmp) / "home"),
                                           "LOCAL_CODER_PACK": str(studio.PACK)})
 
@@ -96,10 +100,22 @@ def text(numbers):
 
 
 def version(folder=None):
+    """Without a folder: the version that is running, also when newer files were put in its place."""
+    if folder is None and HERE == RUNNING[0]:
+        return RUNNING[1]
     try:
         return parse(((folder or HERE) / "VERSION").read_text("utf-8")) or (0, 0, 0)
     except (OSError, ValueError):
         return 0, 0, 0
+
+
+RUNNING = None, None
+RUNNING = HERE, version()
+
+
+def replaced():
+    """The version on disk, if that is no longer the one that is running."""
+    return version(HERE) if version(HERE) != version() else None
 
 
 def ready():
@@ -145,12 +161,16 @@ def check(again=False):
     again = also a version that failed or was undone before.
     """
     if (HERE / ".git").exists():
-        return "This copy is a Git folder; update it with git pull."
+        git = True
+    else:
+        git = False
     newest = parse(download(f"https://raw.githubusercontent.com/{REPO}/main/VERSION", 100).decode("utf-8", "replace"))
     if not newest:
         raise ToolError("New versions could not be checked: unexpected answer from GitHub.")
     if newest <= version():
         return f"Local Coder {text(version())} is the newest version."
+    if git:
+        return f"Local Coder {text(newest)} is available. This copy is a Git folder: update it with git pull."
     if ready() != newest:
         skip = parse(SKIP.read_text("utf-8")) if SKIP.exists() else None
         if skip == newest and not again:
@@ -159,7 +179,7 @@ def check(again=False):
             new = unpack(download(f"https://codeload.github.com/{REPO}/zip/refs/heads/main"), Path(tmp))
             if version(new) <= version():
                 raise ToolError("GitHub is still preparing the new version; try again later.")
-            newest, result = version(new), test(new, new / "tests")
+            newest, result = version(new), test(new, new / "tests", QUICK)
             if not result.startswith("exit code 0"):
                 write_private(SKIP, text(newest))
                 raise ToolError(f"Local Coder {text(newest)} fails its tests on this computer, so it "

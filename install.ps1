@@ -72,6 +72,19 @@ if ($Uninstall) {
     exit 0
 }
 
+function Stop-Running {
+    # Closing its window does not turn Local Coder off. An older one would stay in use after an update.
+    try { Invoke-RestMethod 'http://127.0.0.1:8765/api/off' -Method Post -Headers @{ 'X-Local-Coder' = '1' } -Body '{}' -TimeoutSec 3 | Out-Null } catch { }
+    for ($i = 0; $i -lt 20; $i++) {
+        $old = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -like 'py*' -and $_.CommandLine -and $_.CommandLine.ToLower().Contains($coder.ToLower()) })
+        if (-not $old) { return }
+        if ($i -eq 0) { Write-Host 'Turning off the Local Coder that is running ...' }
+        if ($i -ge 10) { $old | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 if ($setup) {
     Remove-Item (Join-Path $Target 'setup-problem.txt') -ErrorAction SilentlyContinue
     Start-Transcript (Join-Path $Target 'setup-log.txt') -Force | Out-Null
@@ -82,6 +95,7 @@ if (-not $python) {
     $python = Find-Python
     if (-not $python) { throw 'Python was installed but not found. Restart the PC and run this again.' }
 }
+Stop-Running
 Write-Host "Copying Local Coder to $Target ..."
 New-Item $Target -ItemType Directory -Force | Out-Null
 $source = [IO.Path]::GetFullPath($PSScriptRoot)

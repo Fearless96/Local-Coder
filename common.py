@@ -102,7 +102,11 @@ def run_process(command, cancel=None, timeout=120, cwd=None, env=None, low=False
                 break
             time.sleep(0.05)
         log.seek(0)
-        out = log.read().decode("utf-8", "replace")
+        out = log.read()
+    try:
+        out = out.decode("utf-8")
+    except UnicodeDecodeError:                   # older Windows programs use the console's own characters
+        out = out.decode("oem" if os.name == "nt" else "utf-8", "replace")
     out = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out)
     return f"exit code {proc.returncode}{note}\n{clip(out)}".rstrip()
 

@@ -17,7 +17,7 @@ BrandingText "Local Coder"
 !define MUI_ICON "${NSISDIR}/Contrib/Graphics/Icons/modern-install-blue.ico"
 !define MUI_UNICON "${NSISDIR}/Contrib/Graphics/Icons/modern-uninstall-blue.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "This installs Local Coder, your own AI coding bot, for this Windows user.$\r$\n$\r$\nWhat it needs, such as Python and the engine that runs the AI model, is installed quietly in the background. HOW-TO-INSTALL.txt lists it.$\r$\n$\r$\nYou need internet during the installation. After that it works offline.$\r$\n$\r$\nIf Local Coder is running, turn it off first."
+!define MUI_WELCOMEPAGE_TEXT "This installs Local Coder, your own AI coding bot, for this Windows user.$\r$\n$\r$\nWhat it needs, such as Python and the engine that runs the AI model, is installed quietly in the background. HOW-TO-INSTALL.txt lists it.$\r$\n$\r$\nYou need internet during the installation. After that it works offline.$\r$\n$\r$\nIf Local Coder is running, it is turned off first."
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS

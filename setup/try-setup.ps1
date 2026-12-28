@@ -45,6 +45,15 @@ server.script += [t.call("make_3d_model", name="cube", code="result = box(10, 10
 time.sleep(1200)
 '@ | Set-Content "$work\server.py" -Encoding ascii
     Start-Process python "`"$work\server.py`"" -WorkingDirectory (Get-Location) -WindowStyle Hidden
+    # An older version that is still running must not stay in use after the setup.
+    Invoke-WebRequest 'https://codeload.github.com/Fearless96/Local-Coder/zip/refs/tags/v1.4.1' -OutFile "$work\old.zip" -UseBasicParsing
+    Expand-Archive "$work\old.zip" "$work\old"
+    New-Item $app -ItemType Directory -Force | Out-Null
+    Copy-Item "$work\old\*\*" $app -Recurse
+    $python = (Get-Command python).Source
+    $old = Start-Process $python "`"$app\coder.py`" `"$work`" --no-browser" -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 40; $i++) { Start-Sleep 1; try { $was = Invoke-RestMethod 'http://127.0.0.1:8765/api/state' -Headers @{ 'X-Local-Coder' = '1' }; break } catch { } }
+    Check 'version 1.4.1 is running before the setup' ($was.version -eq '1.4.1')
 }
 
 # Can this machine see windows at all? Then none may appear during the installation.
@@ -67,6 +76,8 @@ Check 'setup finished without errors' ($run.ExitCode -eq 0)
 Check "nothing missing" (-not (Test-Path "$app\setup-problem.txt"))
 if ($canSee) { Check "no windows: $(($seen | Sort-Object -Unique) -join '; ')" (-not $seen) }
 else { Write-Host '::warning::This machine cannot see windows, so that was not checked.' }
+
+if ($old) { Check 'the older version was turned off' ($old.HasExited) }
 
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Local Coder.lnk'
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalCoder'
@@ -92,6 +103,16 @@ for ($i = 0; $i -lt 60 -and -not $state; $i++) {
 }
 Check 'starts from the shortcut' ($null -ne $state)
 Check 'version' ($state.version -eq (Get-Content VERSION -Raw).Trim())
+foreach ($name in 'auto_run', 'auto_edit', 'think', 'online', 'auto_update') {
+    foreach ($value in $true, $false) {
+        $now = Invoke-RestMethod "$url/api/settings" -Method Post -Headers $headers -Body (@{ $name = $value } | ConvertTo-Json)
+        Check "setting $name = $value" ($now.$name -eq $value)
+    }
+}
+$answer = (Invoke-RestMethod "$url/api/update" -Method Post -Headers $headers -Body '{}' -TimeoutSec 240).text
+Check "looks for updates on GitHub: $answer" ($answer -match 'newest version|downloaded and tested')
+$place = Invoke-RestMethod "$url/api/folders" -Headers $headers
+Check 'folder chooser' ($place.path -eq $HOME -and $place.places -contains 'C:\')
 Check 'load meter' ($null -ne (Invoke-RestMethod "$url/api/usage" -Headers $headers).cpu)
 
 @'

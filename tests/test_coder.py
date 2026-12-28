@@ -1,5 +1,6 @@
 """Run with: python -m unittest discover tests   (no model needed: Ollama is faked)"""
 import http.client
+import io
 import json
 import os
 import shutil
@@ -9,8 +10,11 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
@@ -18,6 +22,7 @@ sys.path.insert(0, str(APP))
 _home = tempfile.TemporaryDirectory()
 os.environ["LOCAL_CODER_HOME"] = _home.name
 import access  # noqa: E402
+import attach  # noqa: E402
 import coder  # noqa: E402
 import plugins  # noqa: E402
 import programs  # noqa: E402
@@ -155,6 +160,99 @@ class AgentTests(Base):
                   "git status", "git commit -m 'push it'", "git add .", "dotnet format", "gcc -o rm rm.c", "pytest -rs",
                   "black --check .", "curl http://localhost:8000", "python -m unittest", "git checkout main"):
             self.assertIsNone(coder.risk(c), c)
+
+    def test_old_windows_text_files(self):
+        self.agent.config["auto_edit"] = True
+        for name, enc in (("old.cs", "cp1252"), ("reg.txt", "utf-16")):
+            (self.root / name).write_bytes("// café één\r\nx = 1\r\n".encode(enc))
+        self.run_agent(call("read_file", path="old.cs"), call("edit_file", path="old.cs", old_text="x = 1", new_text="x = 2"),
+                       call("edit_file", path="reg.txt", old_text="x = 1", new_text="x = 2"), {"content": "ok"})
+        self.assertIn("café één", self.results()[0])
+        self.assertEqual((self.root / "old.cs").read_bytes(), "// café één\r\nx = 2\r\n".encode("cp1252"))
+        self.assertEqual((self.root / "reg.txt").read_bytes().decode("utf-16"), "// café één\r\nx = 2\r\n")
+        self.run_agent(call("edit_file", path="old.cs", old_text="x = 2", new_text="x = '日本'"), {"content": "ok"})
+        self.assertIn("日本", (self.root / "old.cs").read_text("utf-8"))        # the old encoding can't hold this
+        (self.root / "b.bin").write_bytes(b"\0\1\2")
+        self.run_agent(call("read_file", path="b.bin"), {"content": "ok"})
+        self.assertIn("binary", self.results()[-1])
+
+    def test_commands_can_print_any_character(self):
+        self.agent.config["auto_run"] = True
+        (self.root / "p.py").write_text("print('✓ 日本 é')", "utf-8")
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "ascii"}):
+            self.run_agent(call("run_command", command=f'"{sys.executable}" p.py'), {"content": "ok"})
+        self.assertIn("✓ 日本 é", self.results()[-1])
+
+    def test_model_knows_which_files_there_are(self):
+        (self.root / "app.js").write_text("x")
+        self.run_agent({"content": "ok"}, {"content": "ok"})
+        first = self.fake.requests[0]["messages"][-1]["content"]
+        self.assertIn('<file path="app.js">\nx\n</file>', first)
+        self.assertEqual(self.events[0]["text"], "do it")
+        self.run_agent({"content": "ok"})
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["content"], "do it")
+
+    def test_code_that_was_only_shown_gets_saved(self):
+        self.agent.config["auto_edit"] = True
+        shown = "Here it is:\n```go\npackage main\n\nfunc main() {\n}\n```\nDone."
+        self.run_agent({"content": shown}, {"content": "I will."}, {"content": "unused"})
+        self.assertEqual([m["content"] for m in self.agent.messages], ["do it", shown])     # just a question
+        self.assertNotIn("I will.", "".join(e.get("text", "") for e in self.events))
+        self.run_agent({"content": shown}, call("write_file", path="a.go", content="x"), {"content": "Saved it."})
+        self.assertEqual((self.root / "a.go").read_text(), "x")
+        self.assertIn("Saved it.", self.events[-1]["text"])
+        self.fake.requests.clear()
+        self.run_agent({"content": "Use `x`:\n```sh\nls\n```"})                              # too short to matter
+        self.assertEqual(len(self.fake.requests), 1)
+
+    def attach(self, name, data):
+        return attach.save(self.agent.ws, name, len(data), io.BytesIO(data))
+
+    def test_attached_files(self):
+        def zipped(**parts):
+            f = io.BytesIO()
+            with zipfile.ZipFile(f, "w") as z:
+                for k, v in parts.items():
+                    z.writestr(k, v)
+            return f.getvalue()
+        text = b"BT /F1 24 Tf 72 700 Td (Hello from a PDF) Tj ET"
+        pdf = (b"%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+               b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n"
+               b"4 0 obj<</Length %d>>stream\n%s\nendstream endobj\n"
+               b"5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\nstartxref\n0\n%%%%EOF" % (len(text), text))
+        names = [self.attach(*f) for f in (
+            ("notes.txt", "één".encode()), ("notes.txt", b"second"), ("big.log", b"x" * 100_000), ("a.pdf", pdf),
+            ("b.docx", zipped(**{"word/document.xml": "<w:p><w:t>Dear &amp; all</w:t></w:p><w:p><w:t>Bye</w:t></w:p>"})),
+            ("c.xlsx", zipped(**{"xl/workbook.xml": "", "xl/sharedStrings.xml": "<si><t>Name</t></si>",
+                                 "xl/worksheets/sheet1.xml": '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"/><c r="C1"><v>42</v></c></row>'})),
+            ("broken.pdf", b"nope"), ("p.png", b"PNG"))]
+        self.assertEqual(names[:2], ["attachments/notes.txt", "attachments/notes (2).txt"])
+        self.fake.script[:] = [{"content": "ok"}]
+        self.agent.run("", self.events.append, lambda r: True, names)
+        sent = self.fake.requests[-1]["messages"][-1]["content"]
+        for part in ("één", "second", "big.log (100,000 bytes): too long", "Hello from a PDF", "Dear & all\nBye",
+                     "A1=Name\tC1=42", "broken.pdf (4 bytes): its text could not", "can not see"):
+            self.assertIn(part, sent)
+        self.assertIn("can't see pictures", "".join(e.get("text", "") for e in self.events))
+
+    def test_pictures_only_go_to_models_that_see(self):
+        self.fake.caps = ["tools", "vision"]
+        name = self.attach("p.png", b"PNG")
+        self.fake.script[:] = [{"content": "a cat"}, {"content": "ok"}]
+        self.agent.run("what is this", self.events.append, lambda r: True, [name])
+        self.assertEqual(self.fake.requests[-1]["messages"][-1]["images"], ["UE5H"])
+        self.fake.caps, self.agent.model = [], "blind:1b"
+        self.agent.run("and now", self.events.append, lambda r: True)
+        self.assertNotIn("images", json.dumps(self.fake.requests[-1]))
+
+    def test_attachment_names(self):
+        for given, safe in (("..\\..\\x.py", "x.py"), ("../../etc/passwd", "passwd"), ("a<b>:c.txt", "a_b__c.txt"),
+                            ("CON.txt", "_CON.txt"), ("..", "file"), ("", "file"), (".env", "env"), ("a.txt. ", "a.txt")):
+            self.assertEqual(attach.clean(given), safe)
+        self.assertLess(len(attach.clean("x" * 500 + ".txt")), 120)
+        with self.assertRaises(ToolError):
+            attach.save(self.agent.ws, "cut.txt", 10, io.BytesIO(b"123"))
+        self.assertEqual(list((self.root / "attachments").iterdir()), [])
 
     def test_stays_in_folder(self):
         secret = self.root.parent / "secret"
@@ -323,7 +421,7 @@ class AgentTests(Base):
         self.agent.ws = coder.Workspace(self.root, [other])
         self.run_agent(step, {"content": "ok"})
         self.assertEqual((other / "app.ini").read_text(), "a=2")
-        self.assertIn("a=1", [p.read_text() for p in (HOME / "backups").iterdir()])
+        self.assertIn(b"a=1", [p.read_bytes() for p in (HOME / "backups").iterdir()])
 
     def test_own_settings_always_ask(self):
         self.agent.config["auto_edit"] = True
@@ -558,7 +656,7 @@ class UpdateTests(unittest.TestCase):
         (folder / "VERSION").write_text(version + "\n")
         (folder / "coder.py").write_text(f"X = '{version}'")
         (folder / "tests" / "test_x.py").write_text(
-            f"import unittest\nclass T(unittest.TestCase):\n    def test(self): self.assertTrue({works})\n")
+            f"import unittest\nclass WebTests(unittest.TestCase):\n    def test(self): self.assertTrue({works})\n")
 
     def publish(self, version, works=True):
         self.release(version, self.tmp / "github" / "Local-Coder-main", works)
@@ -701,8 +799,8 @@ class WebTests(Base):
             time.sleep(.05)
         self.fail("took too long")
 
-    def post(self, path, **body):
-        return self.req("POST", path, body).status
+    def post(self, url, **body):
+        return self.req("POST", url, body).status
 
     def test_pause_change_settings_and_resume(self):
         self.addCleanup(self.fake.enough.set)
@@ -710,7 +808,7 @@ class WebTests(Base):
         self.fake.script[:] = ["endless", {"content": "a time."}]
         self.post("/api/chat", prompt="go")
         self.events_until("text")
-        self.assertEqual(self.post("/api/settings", context=65536), 400)
+        self.assertEqual(self.post("/api/settings", model="other:1b"), 400)
         self.assertEqual(self.post("/api/pause", on=True), 200)
         self.wait_for(lambda: self.agent.paused)
         self.assertTrue(self.fake.left.wait(5))                         # the graphics card is idle
@@ -757,6 +855,63 @@ class WebTests(Base):
         self.post("/api/stop")                                          # Stop also works while paused
         self.wait_for(lambda: not self.app.busy.locked())
         self.assertFalse(self.agent.paused)
+
+    def test_attach_over_the_web(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        c.request("POST", "/api/attach?name=caf%C3%A9.txt", b"hello")
+        self.assertEqual(c.getresponse().status, 403)                       # other websites can't
+        c.close()
+        c.request("POST", "/api/attach?name=caf%C3%A9.txt", b"hello", {"X-Local-Coder": "1"})
+        path = json.loads(c.getresponse().read())["path"]
+        self.assertEqual((path, (self.root / path).read_text()), ("attachments/café.txt", "hello"))
+        self.assertEqual(self.post("/api/chat", prompt="", files=["../../etc/passwd"]), 400)
+        self.assertEqual(self.post("/api/chat", prompt="", files="x"), 400)
+        self.fake.script[:] = [{"content": "Seen."}]
+        self.assertEqual(self.post("/api/chat", prompt="", files=[path]), 200)
+        self.wait_for(lambda: self.fake.requests and not self.app.busy.locked())
+        self.assertIn("hello", self.fake.requests[-1]["messages"][-1]["content"])
+
+    def test_settings_work_during_a_task(self):
+        self.addCleanup(self.fake.enough.set)
+        self.fake.script[:] = ["endless"]
+        self.post("/api/chat", prompt="go")
+        self.events_until("text")
+        for body in ({"think": True}, {"online": False}, {"context": 131072}, {"usage": {"mode": "light"}}):
+            self.assertEqual(self.post("/api/settings", **body), 200)
+            for k, v in body.items():
+                self.assertEqual(self.app.config[k]["mode"] if k == "usage" else self.app.config[k],
+                                 v["mode"] if k == "usage" else v)
+        self.assertEqual(self.post("/api/settings", folder=str(self.root.parent)), 400)
+        self.assertEqual(self.post("/api/settings", context=5), 400)
+        self.post("/api/stop")
+        self.wait_for(lambda: not self.app.busy.locked())
+
+    def test_older_copy_is_replaced(self):
+        url = f"http://127.0.0.1:{self.port}"
+        self.assertEqual(coder.already_running(url), upgrade.version())
+        self.assertIsNone(coder.already_running("http://127.0.0.1:9"))
+        with mock.patch.object(coder, "stop_copies", side_effect=AssertionError):
+            self.assertTrue(self.app.busy.acquire())
+            self.assertRaisesRegex(ToolError, "still working", coder.stop_older, url)
+            self.app.busy.release()
+            down = threading.Timer(1, self.app.server.server_close)
+            down.start()
+            coder.stop_older(url)
+        self.assertTrue(self.app.closing.is_set())
+
+    def test_choose_folder(self):
+        q = "/api/folders?path=" + urllib.parse.quote(str(self.root))
+        self.assertEqual(self.post("/api/folders", path=str(self.root), name="My games"), 200)
+        self.assertEqual(self.post("/api/folders", path=str(self.root), name="My games"), 400)
+        self.assertEqual(self.post("/api/folders", path=str(self.root), name="../up"), 400)
+        (self.root / ".hidden").mkdir()
+        seen = json.loads(self.req("GET", q).read())
+        self.assertIn("My games", seen["folders"])
+        self.assertNotIn(".hidden", seen["folders"])
+        self.assertEqual(self.req("GET", q + "/none").status, 400)
+        new = self.root / "My games"
+        self.assertEqual(self.post("/api/settings", folder=str(new)), 200)
+        self.assertEqual(self.app.config["folder"], str(new.resolve()))     # opened again next time
 
     def test_bad_folder(self):
         r = self.req("POST", "/api/settings", {"folder": str(self.root / "nope")})

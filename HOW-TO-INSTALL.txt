@@ -70,6 +70,8 @@ IF SOMETHING GOES WRONG
 
 
 UPDATE
+  To look for a new version now, press "Updates" at the top of the page.
+  Closing the window does not turn Local Coder off; "Turn off" does.
   Updates come by themselves from
   https://github.com/Fearless96/Local-Coder and are installed when you
   start Local Coder. You can switch that off in Settings.
