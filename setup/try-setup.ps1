@@ -9,7 +9,20 @@ trap {
     exit 1
 }
 function Check($what, $ok) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
-function Windows { Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" } }
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public struct Box { public int L, T, R, B; }
+public static class Win { [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Box b); }
+"@
+function Windows {
+    # Some installers have a window of 0 by 0 pixels to receive messages; nobody can see that.
+    Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object {
+        $box = New-Object Box
+        [void][Win]::GetWindowRect($_.MainWindowHandle, [ref]$box)
+        $name = "$($_.ProcessName) '$($_.MainWindowTitle)' $($box.R - $box.L)x$($box.B - $box.T)"
+        if ($box.R -gt $box.L -and $box.B -gt $box.T) { $name } else { $script:tiny += @($name) }
+    }
+}
 
 $work = Join-Path $env:RUNNER_TEMP 'try'
 New-Item $work -ItemType Directory -Force | Out-Null
@@ -47,6 +60,7 @@ while (-not $run.HasExited) {
     Start-Sleep -Milliseconds 300
 }
 for ($i = 0; $i -lt 20; $i++) { $seen += Windows | Where-Object { $_ -notin $before }; Start-Sleep -Milliseconds 300 }
+Write-Host "::notice::Can see windows: $canSee. Without size: $(($tiny | Sort-Object -Unique) -join '; ')"
 Write-Host "Windows seen: $(($seen | Sort-Object -Unique) -join '; ')"
 Get-Content "$app\setup-log.txt"
 Check 'setup finished without errors' ($run.ExitCode -eq 0)
