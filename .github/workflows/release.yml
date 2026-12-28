@@ -1,9 +1,8 @@
-# Tests every change on Linux and Windows. When VERSION has a new number, it also publishes a release.
+# Tests every change on Linux and Windows. When VERSION on main has a new number, it publishes a release.
 name: Test and release
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: ["**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,8 +44,12 @@ jobs:
 
   try-setup:
     needs: setup
+    strategy:
+      fail-fast: false
+      matrix:
+        option: ["", "-Real"]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,11 +61,11 @@ jobs:
           path: got
       - name: Install, start, use, turn off and remove it
         shell: powershell
-        run: ./setup/try-setup.ps1 got/LocalCoder-Setup.exe
+        run: ./setup/try-setup.ps1 got/LocalCoder-Setup.exe ${{ matrix.option }}
 
   release:
     needs: [test, try-setup]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

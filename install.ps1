@@ -1,5 +1,4 @@
-# Installs Local Coder for the current Windows user. No administrator rights needed for the app
-# itself; Windows may ask permission for Python and Ollama. Run again to update.
+# Installs Local Coder for the current Windows user. No administrator rights needed for the app; it also installs Python and Ollama, which runs the AI model, if they are missing. Run again to update.
 param([string]$Target = "$env:LOCALAPPDATA\LocalCoder", [switch]$Uninstall,
       [string]$Parts = 'ask')            # the setup program passes the chosen parts, such as "tune studio model"
 $ErrorActionPreference = 'Stop'
@@ -7,7 +6,7 @@ $setup = $Parts -ne 'ask'
 $script:problems = 0
 trap {
     Write-Host "`nSomething went wrong: $_" -ForegroundColor Red
-    if ($setup) { Read-Host 'Press Enter to close' | Out-Null }
+    if ($setup) { Tell "$_" }
     exit 1
 }
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Local Coder.lnk'
@@ -21,7 +20,8 @@ function Want($part, $question) {
     if ($setup) { return ($Parts -split '\s+') -contains $part }
     Ask $question
 }
-function Problem($text) { Write-Host $text -ForegroundColor Yellow; $script:problems++ }
+function Tell($text) { Set-Content (Join-Path $Target 'setup-problem.txt') ($text -replace '\s+', ' ') -Encoding ascii }
+function Problem($text) { Write-Host $text -ForegroundColor Yellow; $script:problems++; if ($setup) { Tell $text } }
 function Refresh-Path {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 }
@@ -37,12 +37,13 @@ function Find-Python {
     if (Test-Path $own) { return $own }
     return $null
 }
-function Install-Program($id, $name) {
+function Install-Program($id, $name, $shown = $name, $options = @()) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw "Please install $name yourself first, then run this again. (winget is missing on this PC.)"
     }
-    Write-Host "Installing $name ..."
-    & winget install --id $id --exact --accept-package-agreements --accept-source-agreements | Out-Host
+    Write-Host "Installing $shown. This can take a few minutes ..."
+    $out = & winget install --id $id --exact --source winget --silent --disable-interactivity --accept-package-agreements --accept-source-agreements @options
+    if ($LASTEXITCODE) { Write-Host (($out | Select-Object -Last 4) -join "`n") }
     Refresh-Path
 }
 function New-Shortcut($path, $python, $folder) {
@@ -70,19 +71,16 @@ if ($Uninstall) {
     exit 0
 }
 
+if ($setup) {
+    Remove-Item (Join-Path $Target 'setup-problem.txt') -ErrorAction SilentlyContinue
+    Start-Transcript (Join-Path $Target 'setup-log.txt') -Force | Out-Null
+}
 $python = Find-Python
 if (-not $python) {
     Install-Program 'Python.Python.3.13' 'Python'
     $python = Find-Python
     if (-not $python) { throw 'Python was installed but not found. Restart the PC and run this again.' }
 }
-if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    Install-Program 'Ollama.Ollama' 'Ollama'
-    if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-        Problem 'Ollama was not found after installing. Get it from https://ollama.com/download'
-    }
-}
-
 Write-Host "Copying Local Coder to $Target ..."
 New-Item $Target -ItemType Directory -Force | Out-Null
 $source = [IO.Path]::GetFullPath($PSScriptRoot)
@@ -100,24 +98,37 @@ if (-not $setup) {                            # the setup program registers its 
     }
 }
 
-if (Want 'tune' 'Set Ollama to use less graphics memory? (recommended)') { 
-    Write-Host 'Setting Ollama to use less graphics memory ...'
-    & $python $coder --tune | Out-Host
+if (Want 'tune' 'Set the AI engine to use less graphics memory? (recommended)') {
+    Write-Host 'Setting the AI engine to use less graphics memory ...'
+    & $python $coder --tune | Out-Null
+    foreach ($name in [Environment]::GetEnvironmentVariables('User').Keys) {      # so that it starts with them
+        if ($name -like 'OLLAMA_*') { Set-Item "env:$name" ([Environment]::GetEnvironmentVariable($name, 'User')) }
+    }
+}
+if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    # Ollama runs the AI model. This marker makes its app start in the background, without a window.
+    $marker = Join-Path $env:LOCALAPPDATA 'Ollama'
+    New-Item $marker -ItemType Directory -Force | Out-Null
+    New-Item (Join-Path $marker 'upgraded') -ItemType File -Force | Out-Null
+    Install-Program 'Ollama.Ollama' 'Ollama' 'the AI engine' @('--override', '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES')
+    if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+        throw 'The AI engine could not be installed. Get Ollama from https://ollama.com/download, install it, and run this setup again.'
+    }
 }
 if (Want 'studio' 'Install the 3D studio for STL models, physics and landscapes? (about 1.5 GB)') {
     & $python $coder --install-studio | Out-Host
     if ($LASTEXITCODE) { Problem 'The 3D studio did not install. You can try again later under Settings.' }
 }
-$model = [string](& $python $coder --suggest-model)
-if ($model -and (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    if (Want 'model' "Download the AI model that suits this PC, ${model}?") {
-        Write-Host "Downloading the AI model $model. This is large and can take a while ..."
-        & ollama pull $model | Out-Host
-        if ($LASTEXITCODE) { Problem "The download failed. Try later with: ollama pull $model" }
-    }
+if (Want 'model' 'Download the AI model that suits this PC?') {
+    Write-Host 'Downloading the AI model. This is large and can take a while ...'
+    & $python $coder --pull-model | Out-Host
+    if ($LASTEXITCODE) { Problem 'The AI model did not download completely. Run this setup again; it goes on where it stopped.' }
 }
 Write-Host ''
 Write-Host 'Done. Start Local Coder from the Start menu or your desktop.'
 Write-Host "Your projects go in $projects"
-if ($setup -and $script:problems) { Read-Host 'Almost everything worked; see the yellow text. Press Enter to close' | Out-Null }
+if ($setup) {
+    Stop-Transcript | Out-Null
+    if ($script:problems) { exit 2 }
+}
 exit 0

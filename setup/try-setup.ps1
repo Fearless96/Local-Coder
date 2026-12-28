@@ -1,42 +1,74 @@
-# Tries the setup program on a real Windows, with a stand-in for Ollama (no AI model is downloaded).
-param([string]$Setup)
+# Tries the setup program on a real Windows. Normally with a stand-in for Ollama, so that no AI model
+# is downloaded. With -Real it installs the real one with a tiny model, and checks that no window shows.
+param([string]$Setup, [switch]$Real)
 $ErrorActionPreference = 'Stop'
-function Check($what, $ok) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
-
-$fake = Join-Path $env:RUNNER_TEMP 'fake'
-New-Item $fake -ItemType Directory -Force | Out-Null
-Set-Content "$fake\ollama.cmd" "@echo ollama %*>>`"$fake\log.txt`"" -Encoding ascii
-$env:Path = "$fake;$env:Path"
-@'
-import sys
-sys.path.insert(0, "tests")
-import test_coder, time
-server = test_coder.FakeOllama()
-server.script += [test_coder.call("make_3d_model", name="cube", code="result = box(10, 10, 10)"), {"content": "Made it."}]
-open(sys.argv[1], "w").write(str(server.server_port))
-time.sleep(600)
-'@ | Set-Content "$fake\server.py" -Encoding ascii
-
-$run = Start-Process $Setup '/S' -PassThru
-if (-not $run.WaitForExit(900000)) { throw 'The setup program did not finish.' }
-Check 'setup finished without errors' ($run.ExitCode -eq 0)
 $app = "$env:LOCALAPPDATA\LocalCoder"
+trap {
+    $log = Get-Content "$app\setup-log.txt" -Tail 40 -ErrorAction SilentlyContinue
+    Write-Host "::error::$("$_`n$($log -join "`n")".Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A'))"
+    exit 1
+}
+function Check($what, $ok) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
+function Windows { Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { "$($_.ProcessName) '$($_.MainWindowTitle)'" } }
+
+$work = Join-Path $env:RUNNER_TEMP 'try'
+New-Item $work -ItemType Directory -Force | Out-Null
+if ($Real) {
+    $env:LOCAL_CODER_MODEL = 'qwen2.5:0.5b'
+    Check 'Ollama is not here yet' (-not (Get-Command ollama -ErrorAction SilentlyContinue))
+} else {
+    Set-Content "$work\ollama.cmd" '@exit 0' -Encoding ascii
+    $env:Path = "$work;$env:Path"
+    @'
+import sys, time
+sys.path.insert(0, "tests")
+import test_coder as t
+start = t.ThreadingHTTPServer.__init__
+t.ThreadingHTTPServer.__init__ = lambda self, address, handler: start(self, ("127.0.0.1", 11434), handler)
+server = t.FakeOllama()
+server.script += [t.call("make_3d_model", name="cube", code="result = box(10, 10, 10)"), {"content": "Made it."}]
+time.sleep(1200)
+'@ | Set-Content "$work\server.py" -Encoding ascii
+    Start-Process python "`"$work\server.py`"" -WorkingDirectory (Get-Location) -WindowStyle Hidden
+}
+
+# Can this machine see windows at all? Then none may appear during the installation.
+$test = Start-Process notepad -PassThru; Start-Sleep 3
+$canSee = [bool](Windows | Where-Object { $_ -match 'notepad' })
+Stop-Process -Name notepad -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+$before = @(Windows); $seen = @()
+$run = Start-Process $Setup '/S' -PassThru
+$end = (Get-Date).AddMinutes(18)
+while (-not $run.HasExited) {
+    if ((Get-Date) -gt $end) { throw 'The setup program did not finish.' }
+    $seen += Windows | Where-Object { $_ -notin $before }
+    Start-Sleep -Milliseconds 300
+}
+for ($i = 0; $i -lt 20; $i++) { $seen += Windows | Where-Object { $_ -notin $before }; Start-Sleep -Milliseconds 300 }
+Write-Host "Windows seen: $(($seen | Sort-Object -Unique) -join '; ')"
+Get-Content "$app\setup-log.txt"
+Check 'setup finished without errors' ($run.ExitCode -eq 0)
+Check "nothing missing" (-not (Test-Path "$app\setup-problem.txt"))
+if ($canSee) { Check "no windows: $(($seen | Sort-Object -Unique) -join '; ')" (-not $seen) }
+else { Write-Host '::warning::This machine cannot see windows, so that was not checked.' }
+
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Local Coder.lnk'
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalCoder'
 Check 'program files' (Test-Path "$app\coder.py")
 Check 'Start menu shortcut' (Test-Path $menu)
 Check 'listed in Windows Settings' (Test-Path $entry)
-Check 'model download was started' ((Get-Content "$fake\log.txt" -Raw) -match 'ollama pull \S+:\S+')
 Check '3D studio' (Test-Path "$HOME\.local-coder\studio\ready")
 Check 'Blender for pictures' (Test-Path "$HOME\.local-coder\studio\bpy")
-Check 'Ollama setting' ([Environment]::GetEnvironmentVariable('OLLAMA_FLASH_ATTENTION', 'User') -eq '1')
+Check 'graphics memory setting' ([Environment]::GetEnvironmentVariable('OLLAMA_FLASH_ATTENTION', 'User') -eq '1')
+if ($Real) {
+    $env:Path += ";$env:LOCALAPPDATA\Programs\Ollama"
+    Check 'AI model' ((& ollama list) -match 'qwen2.5:0.5b')
+}
 
-Start-Process python "`"$fake\server.py`" `"$fake\port`"" -WorkingDirectory (Get-Location) -WindowStyle Hidden
-for ($i = 0; $i -lt 40 -and -not (Test-Path "$fake\port"); $i++) { Start-Sleep -Milliseconds 500 }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$bot = Start-Process $link.TargetPath "$($link.Arguments) --no-browser --ollama http://127.0.0.1:$(Get-Content "$fake\port")" -WorkingDirectory $link.WorkingDirectory -PassThru
+$bot = Start-Process $link.TargetPath "$($link.Arguments) --no-browser" -WorkingDirectory $link.WorkingDirectory -PassThru
 $headers = @{ 'X-Local-Coder' = '1' }; $url = 'http://127.0.0.1:8765'; $state = $null
-for ($i = 0; $i -lt 40 -and -not $state; $i++) {
+for ($i = 0; $i -lt 60 -and -not $state; $i++) {
     Start-Sleep 1
     try { $state = Invoke-RestMethod "$url/api/state" -Headers $headers } catch { }
 }
@@ -44,15 +76,28 @@ Check 'starts from the shortcut' ($null -ne $state)
 Check 'version' ($state.version -eq (Get-Content VERSION -Raw).Trim())
 Check 'load meter' ($null -ne (Invoke-RestMethod "$url/api/usage" -Headers $headers).cpu)
 
-function Post($path, $body) { Invoke-RestMethod "$url$path" -Method Post -Headers $headers -Body ($body | ConvertTo-Json -Compress) -ContentType 'application/json' }
-Post '/api/chat' @{ prompt = 'make a cube' } | Out-Null
-$code = "import json,urllib.request as u`nh={'X-Local-Coder':'1'}`nfor l in u.urlopen(u.Request('$url/api/events?after=0&run=',headers=h),timeout=60):`n e=json.loads(l)`n if e['type']=='approve':`n  u.urlopen(u.Request('$url/api/approve',json.dumps({'id':e['id'],'yes':True}).encode(),h))`n if e['type']=='tool': print(e); break"
-Set-Content "$fake\client.py" $code -Encoding ascii
-python "$fake\client.py"
-Check 'made an STL file' (Test-Path (Join-Path $link.WorkingDirectory 'models\cube.stl'))
-
-Post '/api/off' @{} | Out-Null
-Check 'turns off' ($bot.WaitForExit(20000))
+@'
+import json, sys, urllib.request as u
+url, prompt, until = sys.argv[1:]
+def call(path, body=None):
+    return u.urlopen(u.Request(url + path, body and json.dumps(body).encode(), {"X-Local-Coder": "1"}), timeout=240)
+call("/api/chat", {"prompt": prompt})
+for line in call("/api/events?after=0&run="):
+    e = json.loads(line)
+    if e["type"] in ("approve", "tool", "text_done", "error"): print(ascii(e)[:600], flush=True)
+    if e["type"] == "approve": call("/api/approve", {"id": e["id"], "yes": True})
+    if e["type"] == "error": sys.exit(1)
+    if e["type"] == until: break
+'@ | Set-Content "$work\client.py" -Encoding ascii
+if ($Real) {
+    python "$work\client.py" $url 'Say hello in one short sentence. Use no tools.' text_done
+    Check 'the AI answers' ($LASTEXITCODE -eq 0)
+} else {
+    python "$work\client.py" $url 'make a cube' tool
+    Check 'made an STL file' (Test-Path (Join-Path $link.WorkingDirectory 'models\cube.stl'))
+}
+Invoke-RestMethod "$url/api/off" -Method Post -Headers $headers -Body '{}' | Out-Null
+Check 'turns off' ($bot.WaitForExit(30000))
 Start-Process "$app\uninstall.exe" '/S' -Wait
 for ($i = 0; $i -lt 30 -and (Test-Path "$app\coder.py"); $i++) { Start-Sleep 1 }
 Start-Sleep 2

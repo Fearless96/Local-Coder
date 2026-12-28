@@ -91,8 +91,9 @@ computer, and installs it at the next start, or right away with the button in Se
 returns to the version before. If the bot has changed its own code, it only installs when you press
 the button, because an update replaces those changes.
 
-**To publish a new version:** change the code, raise the number in `VERSION` and push to `main`.
-GitHub then tests it on Windows and Linux and puts the Windows setup under Releases. Whoever can push
+**To publish a new version:** change the code, raise the number in `VERSION` and push it to another
+branch first. GitHub tests it on Windows and Linux, including the setup program. If all is green, merge
+it into `main`; GitHub then also puts the Windows setup under Releases. Whoever can push
 to that repository can run code on every computer with Local Coder, so protect your GitHub account
 with two-step sign-in.
 
@@ -163,3 +164,5 @@ Tests of the 3D studio run only when it is installed.
 
 `vendor/three.js` is [three.js](https://threejs.org) (MIT licence, included). The 3D studio
 downloads NumPy, SciPy, trimesh, Manifold, MuJoCo and Blender, each under its own open licence.
+The Windows setup also installs [Python](https://www.python.org) (PSF licence) and
+[Ollama](https://ollama.com) (MIT licence) if they are missing.

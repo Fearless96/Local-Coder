@@ -110,7 +110,7 @@ class Ollama:
     def unload(self, model):
         self.post("/api/generate", {"model": model, "keep_alive": 0})
 
-    def pull(self, model, stop):
+    def pull(self, model, stop, progress=lambda percent: None):
         """Fetch the newest build of a model. Returns whether it changed."""
         def digest():
             with self._open("/api/tags", timeout=5) as r:
@@ -120,9 +120,11 @@ class Ollama:
             for line in r:
                 if stop.is_set():
                     raise ModelError("stopped")
-                error = json.loads(line).get("error")
-                if error:
-                    raise ModelError(error)
+                now = json.loads(line)
+                if now.get("error"):
+                    raise ModelError(now["error"])
+                if now.get("total", 0) > 1e7:        # the large part; the rest is tiny
+                    progress(100 * now.get("completed", 0) // now["total"])
         return digest() != before
 
     def running(self):
@@ -1350,8 +1352,8 @@ def tune():
               "[Service]\n" + "\n".join(f'Environment="{k}={v}"' for k, v in TUNING.items()))
 
 
-def prepare(ollama):
-    """Start Ollama if needed, and offer a model the first time. Returns Ollama if we started it."""
+def start_ollama(ollama):
+    """Start Ollama if needed. Returns it if we started it."""
     exe, started = shutil.which("ollama"), None
     if not ollama.running():
         if not exe:
@@ -1369,6 +1371,35 @@ def prepare(ollama):
             time.sleep(0.5)
         else:
             sys.exit("Ollama did not start. Run 'ollama serve' to see why.")
+    return started
+
+
+def pull_model(ollama):
+    """For the setup program: download the model that suits this computer, with plain progress lines."""
+    started, model = start_ollama(ollama), os.environ.get("LOCAL_CODER_MODEL") or hardware_profile()[0]
+    shown = [-1]
+
+    def progress(percent):
+        if percent // 5 != shown[0]:
+            shown[0] = percent // 5
+            print(f"AI model: {percent}%", flush=True)
+    try:
+        for attempt in range(5):                # a big download; it goes on where it stopped
+            try:
+                ollama.pull(model, threading.Event(), progress)
+                return print(f"AI model {model} is ready.")
+            except (ModelError, OSError, ValueError) as e:
+                print(f"The download was interrupted ({e}).", flush=True)
+                time.sleep(5)
+        sys.exit(1)
+    finally:
+        if started:
+            started.terminate()
+
+
+def prepare(ollama):
+    """Start Ollama if needed, and offer a model the first time. Returns Ollama if we started it."""
+    exe, started = shutil.which("ollama"), start_ollama(ollama)
     if not pick_model(ollama.models()):
         model, _, size = hardware_profile()
         print(f"No model installed yet. {model} suits this computer (a {size} download).")
@@ -1402,6 +1433,7 @@ def main():
     ap.add_argument("--install-studio", action="store_true",
                     help="download the 3D studio: models, physics, landscapes and pictures")
     ap.add_argument("--suggest-model", action="store_true", help="name the model that suits this computer")
+    ap.add_argument("--pull-model", action="store_true", help="download the model that suits this computer")
     ap.add_argument("--window", action="store_true", help="open as a window of its own")
     ap.add_argument("--tune", action="store_true", help="set Ollama to use less graphics memory")
     ap.add_argument("--undo-upgrade", action="store_true",
@@ -1415,6 +1447,8 @@ def main():
             return tune()
         if args.suggest_model:
             return print(hardware_profile()[0])
+        if args.pull_model:
+            return pull_model(ollama)
         if args.install_studio:
             return print(studio.install())
         if args.undo_upgrade:

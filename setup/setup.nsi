@@ -17,7 +17,7 @@ BrandingText "Local Coder"
 !define MUI_ICON "${NSISDIR}/Contrib/Graphics/Icons/modern-install-blue.ico"
 !define MUI_UNICON "${NSISDIR}/Contrib/Graphics/Icons/modern-uninstall-blue.ico"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TEXT "This installs Local Coder, your own AI coding bot, for this Windows user.$\r$\n$\r$\nPython and Ollama are installed too if they are missing. Windows may ask your permission for those.$\r$\n$\r$\nYou need internet during the installation. After that it works offline.$\r$\n$\r$\nIf Local Coder is running, turn it off first."
+!define MUI_WELCOMEPAGE_TEXT "This installs Local Coder, your own AI coding bot, for this Windows user.$\r$\n$\r$\nWhat it needs, such as Python and the engine that runs the AI model, is installed quietly in the background. HOW-TO-INSTALL.txt lists it.$\r$\n$\r$\nYou need internet during the installation. After that it works offline.$\r$\n$\r$\nIf Local Coder is running, turn it off first."
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
@@ -61,10 +61,22 @@ Section "AI model for this PC (up to 18 GB)" Model
   StrCpy $Parts "$Parts model"
 SectionEnd
 Section "-Set up"
-  DetailPrint "Setting up. A text window shows the progress; leave it open."
-  ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install.ps1" -Target "$INSTDIR" -Parts "app$Parts"' $0
+  DetailPrint "Setting up. This takes a while; you can keep using the PC."
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\install.ps1" -Target "$INSTDIR" -Parts "app$Parts"'
+  Pop $0
+  StrCpy $1 "See setup-log.txt in $INSTDIR."
+  ClearErrors
+  FileOpen $2 "$INSTDIR\setup-problem.txt" r
+  ${IfNot} ${Errors}
+    FileRead $2 $1
+    FileClose $2
+  ${EndIf}
+  ${If} $0 == 2
+    MessageBox MB_ICONINFORMATION|MB_OK "Local Coder is installed, but one part is missing.$\r$\n$\r$\n$1" /SD IDOK
+    StrCpy $0 0
+  ${EndIf}
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Local Coder is not ready yet: the text window said why.$\r$\n$\r$\nFix that and run this setup again. HOW-TO-INSTALL.txt has help for common problems." /SD IDOK
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Local Coder is not ready yet.$\r$\n$\r$\n$1$\r$\n$\r$\nFix that and run this setup again. HOW-TO-INSTALL.txt has help for common problems." /SD IDOK
     Abort "Not finished. Run this setup again after fixing the problem."
   ${EndIf}
 SectionEnd
@@ -74,7 +86,7 @@ Function Start
 FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${Main} "The program, plus Python and Ollama if they are missing."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Main} "The program and what it needs to run."
   !insertmacro MUI_DESCRIPTION_TEXT ${Tune} "Recommended. Lets the AI model remember more on the same graphics card."
   !insertmacro MUI_DESCRIPTION_TEXT ${Studio} "3D models and STL files, landscapes, pictures and physics. Can also be added later in Settings."
   !insertmacro MUI_DESCRIPTION_TEXT ${Model} "Picks the best model for your hardware. The bot needs at least one model to work."

@@ -24,8 +24,10 @@ INSTALL
        AI model for this PC       needed to work, unless you already have
                                   one in Ollama (up to 18 GB)
 
-  4. Click Install. A text window shows the progress. Leave it open.
-     - Say yes if Windows asks permission to install Python or Ollama.
+  4. Click Install. Everything happens in this one window. In the
+     background it also installs what the bot needs, if it is missing:
+     Python, and Ollama, the engine that runs the AI model.
+     - Say yes if Windows asks for permission.
      - The AI model is a big download. How long it takes depends on your
        internet.
 
@@ -43,7 +45,7 @@ USE
 
 
 IF SOMETHING GOES WRONG
-  "winget is missing"
+  "winget is missing", or the AI engine could not be installed
       Install these two yourself, then run the setup again:
         Python 3.13   https://www.python.org/downloads/
         Ollama        https://ollama.com/download
@@ -52,9 +54,7 @@ IF SOMETHING GOES WRONG
       Restart the PC and run the setup again.
 
   The AI model did not download
-      Open the Start menu, type cmd, press Enter, and type:
-        ollama pull qwen3.6:27b
-      That is the model for a 24 GB graphics card such as the RTX 4090.
+      Run the setup again. It goes on where it stopped.
 
   "Out of memory", or very slow answers
       Close games and other programs that use the graphics card. In
@@ -64,7 +64,8 @@ IF SOMETHING GOES WRONG
       Install Blender from https://www.blender.org/download/
 
   Something else
-      Copy the red or yellow text from the window and ask for help with it.
+      Press Windows+R, paste  %LOCALAPPDATA%\LocalCoder  and press Enter.
+      The file setup-log.txt there says what happened. Ask for help with it.
 
 
 UPDATE
