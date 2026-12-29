@@ -530,6 +530,7 @@ UNTESTED = ("You changed {0} but did not run it. Run it now with run_command, or
 FILE = re.compile(r"""[ \t]*<file path=["']?([^"'>\n]+)["']?>[ \t]*\n(.*?)</file>""", re.S)
 STUCK = ("You did the same step several times with the same result, so doing it again does not help. Think about why it "
          "fails. Read the files it is about, check that they exist, and then change something or take another way.")
+SHELL = re.compile(r"^[ \t]*```[ \t]*(?:sh|bash|shell|console|cmd|bat|powershell)[ \t]*\n(.*?)^[ \t]*```", re.S | re.M | re.I)
 LOOPED = ("You kept repeating the same thing, so that was cut off and nothing was done with it. Do it again, short and to the "
           "point. Never write long lists; use a loop in the code, and at most ten test cases.")
 MADE_UP = re.compile(r"<tool_response>|<file path=[^>]*>.*?</file>", re.S)
@@ -930,6 +931,8 @@ class Agent:
                 if not calls and not plan and reason not in ("length", "circles"):
                     calls = self.written_out(text)
                     text = text.split("<tool_response>")[0] if calls else text
+                if not calls and state == "asked" and reason not in ("length", "circles"):
+                    calls = self.shown_command(text)     # asked to test, it only showed how
                 native = not self.text_mode()
                 msg = {"role": "assistant", "content": text}
                 if calls and native:
@@ -1063,6 +1066,16 @@ class Agent:
         if self.about()[0]:
             body["think"] = False
         return "".join((c.get("message") or {}).get("content") or "" for c in self.ollama.chat(body, self.cancel)).strip()
+
+    @staticmethod
+    def shown_command(text):
+        """A step for the commands in an answer. They need the same permission as any other command."""
+        lines = [line.strip().removeprefix("$ ") for block in SHELL.findall(text)[:3] for line in block.splitlines()]
+        lines = [line for line in lines if line and not line.startswith(("#", "rem ", "cd "))]
+        lines = list(dict.fromkeys(lines))
+        if not 0 < len(lines) < 5 or any(line.endswith(("\\", "{", "(", "|")) for line in lines):
+            return []
+        return [{"function": {"name": "run_command", "arguments": {"command": " && ".join(lines)}}}]
 
     def written_out(self, text):
         """Steps for whole files that the model wrote as text, in the form in which it got to see them."""

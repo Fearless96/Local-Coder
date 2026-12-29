@@ -319,6 +319,15 @@ class AgentTests(Base):
         self.run_agent({"content": '<file path="../out.py">\nx\n</file>'}, *[{"content": "ok"}] * 3)
         self.assertFalse((self.root.parent / "out.py").exists())
 
+    def test_shown_test_command_is_run_after_asking(self):
+        shown = {"content": "Do this:\n```sh\ncd /x\n# test\n$ echo one\n```\nand\n```bash\necho two\n```"}
+        self.run_agent(call("write_file", path="a.py", content="x = 1"), {"content": "Done."}, shown, {"content": "It ran."})
+        self.assertEqual([a["title"] for a in self.asked][-1], "echo one && echo two")
+        self.assertIn("two", self.results()[-1])
+        self.asked.clear()
+        self.run_agent(shown)                                                   # only when it was asked to test
+        self.assertEqual(self.asked, [])
+
     def test_endless_repeating_is_cut_off(self):
         loop = {"content": "I run the tests again.\n" * 1000}
         self.assertTrue(coder.looping(loop["content"]))
