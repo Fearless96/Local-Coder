@@ -309,6 +309,10 @@ class AgentTests(Base):
         start = time.time()
         self.assertRaises(common.Cancelled, self.agent.ws.search, "(a+)+b", ".", cancel)
         self.assertLess(time.time() - start, 5)
+        with mock.patch.dict(os.environ, {"LOCAL_CODER_SEARCH": "1"}):           # nobody stops it: it ends itself
+            start = time.time()
+            self.assertRaises(ToolError, self.agent.ws.search, "(a+)+b")
+        self.assertLess(time.time() - start, 8)
 
     def test_plan_mode_changes_nothing(self):
         self.agent.config.update(auto_edit=True, auto_run=True)

@@ -1,6 +1,8 @@
 """Search files for a pattern: find.py LIST PATTERN. A program of its own, as some patterns take forever:
 then it can be stopped without holding up Local Coder. LIST is a JSON file with [name to show, path] pairs."""
+import faulthandler
 import json
+import os
 import re
 import sys
 
@@ -41,4 +43,7 @@ def main(files, pattern):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    # End by itself after a while, also when Local Coder is gone and nobody else would stop it. A normal timer can't
+    # do this: it does not get a turn while a pattern is being matched.
+    faulthandler.dump_traceback_later(float(os.environ.get("LOCAL_CODER_SEARCH", 40)), exit=True, file=open(os.devnull, "w"))
     main(*sys.argv[1:])
