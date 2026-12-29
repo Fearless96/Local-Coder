@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -34,6 +35,7 @@ import attach
 import commands
 import programs
 import runtime
+import single
 import studio
 import updates
 import upgrade
@@ -1438,6 +1440,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         if url.path == "/":
+            if self.app.closing.is_set():        # a new copy must not take this one for running
+                return self.reply(503, {"error": "Turning off."})
             return self.reply(200, PAGES["index.html"], "text/html; charset=utf-8")
         if url.path == "/view":
             return self.reply(200, PAGES["viewer.html"], "text/html; charset=utf-8")
@@ -1624,6 +1628,30 @@ def already_running(url):
     return None
 
 
+def tell(text):
+    """Show a problem in a window. The text window is minimised and gone at once, so nobody would see it there."""
+    try:
+        (HOME / "last-problem.txt").write_text(text, "utf-8")
+        if os.name == "nt" and not os.environ.get("LOCAL_CODER_QUIET"):
+            ctypes.windll.user32.MessageBoxW(None, text[-1500:], "Local Coder could not start", 0x10010)
+    except OSError:
+        pass
+
+
+def bind(app, port):
+    """Make the server, also when an older version still sits on the port without answering."""
+    for i in range(20):
+        try:
+            return make_server(app, port)
+        except OSError as e:
+            if i == 4:
+                stop_copies()
+            if i == 19:
+                raise ToolError(f"Another program is using port {port} ({e.strerror}). Close that program, or "
+                                "start Local Coder with another number after --port.") from None
+            time.sleep(0.5)
+
+
 def stop_older(url):
     """Turn off an older version that is still running, or it would stay in use after an update."""
     print("An older version of Local Coder is still running; replacing it.")
@@ -1658,7 +1686,7 @@ def stop_copies():
         if pid.isdigit() and int(pid) not in me and re.match(r'"?[^"]*python', command, re.I) \
                 and mine in command.lower():
             try:
-                os.kill(int(pid), signal.SIGTERM)
+                os.kill(int(pid), getattr(signal, "SIGKILL", signal.SIGTERM))
             except OSError:
                 pass
 
@@ -1677,13 +1705,15 @@ def show_page(url, window):
     webbrowser.open(url)
 
 
+def give_up():
+    if runtime.process:
+        runtime.stop(runtime.process)
+    os._exit(0)
+
+
 def serve(app, port, open_browser, window=False):
     """Run until switched off. Returns whether to start again, after an upgrade."""
-    try:
-        server = make_server(app, port)
-    except OSError as e:
-        sys.exit(f"Can't use port {port} ({e.strerror}). Is Local Coder already running? "
-                 "Otherwise choose another with --port.")
+    server = bind(app, port)
     url = f"http://127.0.0.1:{app.port}"
     print(f"\n  Local Coder: {url}\n  Project:     {app.agent.ws.root}\n"
           f"  Model:       {app.agent.model}, {app.agent.window()} tokens in mind", flush=True)
@@ -1703,13 +1733,17 @@ def serve(app, port, open_browser, window=False):
         app.closing.set()
         app.agent.cancel.set()
     server.server_close()
+    if not app.restart:
+        late = threading.Timer(15, give_up)      # whatever hangs, turning off always ends
+        late.daemon = True
+        late.start()
     app.updater.stop.set()
     app.plugins.stop()
     if not app.restart:
         app.access.disconnect()
         try:
-            if app.agent.model:
-                app.agent.ollama.unload(app.agent.model)
+            if app.agent.model and not runtime.process and app.agent.ollama.url != runtime.OWN:
+                app.agent.ollama.unload(app.agent.model)     # our own engine stops altogether
         except ModelError:
             pass
     return app.restart
@@ -1848,12 +1882,23 @@ def start_engine(ollama):
     if ollama.running() or not runtime.program():
         return
     print("Starting the AI engine ...", flush=True)
-    runtime.process = runtime.serve(ollama.url)
-    for _ in range(120):
-        if ollama.running():
-            return
-        time.sleep(0.25)
-    print("The AI engine did not start. Restart the computer and try again.")
+    ours = runtime.own() and ollama.url == runtime.OWN
+    for _ in range(2 if ours else 1):
+        if ours and runtime.occupied():          # one from an earlier time that hangs
+            runtime.stop_leftovers()
+        try:
+            runtime.process = runtime.serve(ollama.url)
+        except OSError as e:
+            return print(f"The AI engine did not start: {e}")
+        for _ in range(100):
+            if ollama.running():
+                return
+            if runtime.process.poll() is not None:
+                break
+            time.sleep(0.25)
+        runtime.stop(runtime.process)
+        runtime.process = None
+    print("The AI engine did not start. The page offers to try again.")
 
 
 def stop_engine(ollama, everything=False):
@@ -1948,6 +1993,7 @@ def main():
     if urlsplit(args.ollama).hostname not in ("127.0.0.1", "localhost", "::1"):
         print("Note: that Ollama address is another machine, so your code will be sent there.")
     ollama, plugins, again = Ollama(args.ollama), Plugins(), False
+    lock = single.Lock(args.port)
     served = False
     try:
         if args.tune:
@@ -1976,16 +2022,20 @@ def main():
         if args.ctx:                            # for this run only
             agent.window = lambda: args.ctx
         page = f"http://127.0.0.1:{args.port}"
-        running = None if args.cli else already_running(page)
+        running = None if args.cli else lock.wait(lambda: already_running(page))
+        if running is None and not args.cli:
+            running = already_running(page)      # a version from before there was a lock
         if running is not None and running < upgrade.version():
             stop_older(page)
-        elif running is not None:
+            running = lock.wait(lambda: already_running(page))
+        if running is not None:
             print("Local Coder is already running; showing it.")
             return None if args.no_browser else show_page(page, args.window)
         if config["auto_update"] and upgrade.ready() and not upgrade.changed().exists():
             print(f"Installing Local Coder {upgrade.text(upgrade.ready())} ...", flush=True)
             try:
                 upgrade.update()
+                lock.free()
                 return relaunch(browser=True)
             except (ToolError, OSError) as e:
                 print(f"That did not work, so this version stays. {e}")
@@ -2015,9 +2065,22 @@ def main():
         plugins.stop()
         if not again:
             stop_engine(ollama, served)
+        lock.free()                              # last, so that a new copy doesn't start on an engine that stops
     if again:
         relaunch(browser=False)                 # the open page reconnects by itself
 
 
 if __name__ == "__main__":
-    main()
+    if "--window" not in sys.argv:
+        main()
+    else:
+        try:
+            main()
+        except SystemExit as e:
+            if isinstance(e.code, str):
+                tell(e.code)
+            raise
+        except Exception:
+            tell("Something went wrong. Start Local Coder again; if that does not help, run its setup again.\n\n"
+                 + traceback.format_exc())
+            raise

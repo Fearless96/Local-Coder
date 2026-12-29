@@ -45,6 +45,12 @@ USE
 
 
 IF SOMETHING GOES WRONG
+  Starting it again after closing or turning it off
+      Double-click Local Coder on the desktop or in the Start menu. You never
+      need to restart the PC. Closing the window only hides it; it keeps
+      running until you press Turn off. If the old one hangs, the new one
+      replaces it after about 20 seconds.
+
   Python, the AI engine or the AI model did not download
       Run the setup again. It goes on where it stopped.
 

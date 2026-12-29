@@ -42,7 +42,8 @@ card for something else. **Resume** goes on where it was, with the new settings.
 running is finished first. Choosing another project folder needs **Stop**.
 
 **Turn off** stops the program, its plug-ins and any running task, and takes the model off
-the graphics card. The model also leaves the card by itself after 10 minutes without use.
+the graphics card. **Restart** starts it afresh. After closing or turning it off, the Local Coder icon starts it
+again; a copy that hangs is replaced after about 20 seconds. The model also leaves the card by itself after 10 minutes without use.
 
 ## Make it yours
 

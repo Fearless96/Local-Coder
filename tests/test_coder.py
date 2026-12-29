@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import stat
 import sys
 import tempfile
@@ -27,6 +28,7 @@ import access  # noqa: E402
 import attach  # noqa: E402
 import commands  # noqa: E402
 import runtime  # noqa: E402
+import single  # noqa: E402
 import coder  # noqa: E402
 import plugins  # noqa: E402
 import programs  # noqa: E402
@@ -703,6 +705,26 @@ class EngineTests(unittest.TestCase):
 
 
 class OtherTests(unittest.TestCase):
+    def test_one_copy_and_a_stuck_one(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        code = ("import sys, time; from pathlib import Path; import single; single.HOME = Path(sys.argv[1]); "
+                "l = single.Lock(1); print(l.take(), flush=True); time.sleep(60)")
+        other = subprocess.Popen([sys.executable, "-c", code, tmp.name], stdout=subprocess.PIPE, cwd=coder.HERE)
+        self.addCleanup(other.stdout.close)
+        self.addCleanup(other.kill)
+        self.assertEqual(other.stdout.readline().strip(), b"True")
+        with mock.patch.object(single, "HOME", Path(tmp.name)):
+            lock = single.Lock(1)
+        self.assertFalse(lock.take())
+        self.assertEqual(lock.wait(lambda: "fine", 5), "fine")         # it answers, so it stays
+        self.assertIsNone(other.poll())
+        self.assertIsNone(lock.wait(lambda: None, 1))                  # it doesn't, so it is replaced
+        other.wait(5)
+        lock.free()
+        self.assertTrue(lock.take())
+        lock.free()
+
     def test_program_commands(self):
         cmd = programs.manager_command("winget", "update", "Mozilla.Firefox & del x")
         self.assertIn("Mozilla.Firefox & del x", cmd)       # one argument, never a command

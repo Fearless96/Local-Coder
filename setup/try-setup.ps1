@@ -141,6 +141,26 @@ if ($Real) {
 }
 Invoke-RestMethod "$url/api/off" -Method Post -Headers $headers -Body '{}' | Out-Null
 Check 'turns off' ($bot.WaitForExit(30000))
+
+# Starting again, right after turning off, after the program was killed, and after the text window was closed.
+$env:LOCAL_CODER_QUIET = '1'
+function Start-Again($what) {
+    $script:bot = Start-Process $link.TargetPath "$($link.Arguments) --no-browser$more" -WorkingDirectory $link.WorkingDirectory -PassThru
+    $s = $null
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep 1
+        try { $s = Invoke-RestMethod 'http://127.0.0.1:8765/api/state' -Headers @{ 'X-Local-Coder' = '1' } -TimeoutSec 5; break } catch { }
+    }
+    Start-Sleep 4
+    Check "starts again $what, after $i s" ($s -and -not $s.error -and $s.model -and -not $script:bot.HasExited)
+}
+Start-Again 'after turning off'
+Invoke-RestMethod 'http://127.0.0.1:8765/api/off' -Method Post -Headers @{ 'X-Local-Coder' = '1' } -Body '{}' | Out-Null
+Start-Again 'without waiting for the old one'
+Stop-Process -Id $bot.Id -Force
+Start-Again 'after it was killed'
+Invoke-RestMethod 'http://127.0.0.1:8765/api/off' -Method Post -Headers @{ 'X-Local-Coder' = '1' } -Body '{}' | Out-Null
+Check 'turns off again' ($bot.WaitForExit(30000))
 Start-Sleep 3
 $left = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, 'OrdinalIgnoreCase') } | ForEach-Object { $_.ProcessName })
 Check "nothing keeps running: $left" (-not $left)

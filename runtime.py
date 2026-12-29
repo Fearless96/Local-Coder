@@ -7,6 +7,7 @@ import hashlib
 import os
 import platform
 import shutil
+import socket
 import subprocess
 import tarfile
 import threading
@@ -73,6 +74,15 @@ def serve(url):
                             stdin=subprocess.DEVNULL, env=env, **kw)
 
 
+def occupied():
+    """Whether something holds the address of our engine, answering or not."""
+    try:
+        socket.create_connection(("127.0.0.1", int(OWN.rsplit(":", 1)[1])), 1).close()
+        return True
+    except OSError as e:
+        return isinstance(e, TimeoutError)
+
+
 def stop_leftovers():
     """End our own engine if it still runs from an earlier time, so its files can be replaced."""
     if os.name == "nt":
@@ -80,7 +90,7 @@ def stop_leftovers():
                         "Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($env:LC_ENGINE, 'OrdinalIgnoreCase') }"
                         " | Stop-Process -Force"], env=dict(os.environ, LC_ENGINE=str(ENGINE)), capture_output=True)
     else:
-        subprocess.run(["pkill", "-f", f"^{ENGINE}/"], capture_output=True)
+        subprocess.run(["pkill", "-KILL", "-f", f"^{ENGINE}/"], capture_output=True)
     time.sleep(1)
 
 

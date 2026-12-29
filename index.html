@@ -117,6 +117,7 @@ input[type=color]{padding:2px;width:56px;height:34px}@media(max-width:520px){.fi
   <button id="theme">Dark mode</button>
   <button id="news" title="Look for a new version on GitHub">Updates</button>
   <button id="gear">Settings</button>
+  <button id="again">Restart</button>
   <button id="off">Turn off</button>
 </header>
 <main id="main"><div id="log"></div><div id="status" role="status"></div></main>
@@ -476,7 +477,7 @@ function plugin(p) {
   row.append(tick('on', 'On', p.on), tick('trusted', 'Use without asking', p.trusted), rm); box.append(row);
   return box;
 }
-const refresh = () => api('/api/state').then(draw).catch(() => {});
+const refresh = () => api('/api/state').then(s => off || draw(s)).catch(() => {});
 function say(text, bad) { $('msg').textContent = text; $('msg').className = bad ? 'msg err' : 'msg'; }
 async function act(job, done, wait) {
   say(wait || 'Working…');
@@ -676,7 +677,7 @@ const setUsage = () => { const mode = document.querySelector('[name=mode]:checke
   act(() => change({usage: {mode, gpu: +$('gpu').value, cpu: +$('cpu').value}}), 'Saved. It applies from your next prompt.'); };
 document.querySelectorAll('[name=mode]').forEach(r => r.onchange = setUsage);
 for (const k of ['gpu', 'cpu']) { $(k).oninput = () => $(k + 'out').textContent = $(k).value + '%'; $(k).onchange = setUsage; }
-setInterval(async () => { if (!$('settings').open || document.hidden) return;
+setInterval(async () => { if (off || !$('settings').open || document.hidden) return;
   try { const u = await api('/api/usage'); $('meter').textContent = 'Right now: ' + [u.cpu !== undefined && `processor ${u.cpu}%`,
     u.gpu && `${u.gpu.name} ${u.gpu.use}%, ${u.gpu.used} of ${u.gpu.total} GB, ${u.gpu.power} W`].filter(Boolean).join('; '); } catch (e) {} }, 2000);
 $('studio').onclick = () => act(() => api('/api/studio', {}), 'Installing. You can keep working.');
@@ -697,9 +698,15 @@ $('updatenow').onclick = () => act(() => api('/api/improve', {action: 'update'})
 $('context').onchange = () => act(() => change({context: $('context').value === 'max' ? 'max' : +$('context').value}), 'Saved. It applies from your next prompt.');
 $('undo').onclick = () => act(() => api('/api/improve', {action: 'undo'}), 'Restarting with the previous version…');
 $('off').onclick = async () => {
-  if (!confirm('Turn Local Coder off? You can only start it again on the computer itself.')) return;
-  try { await api('/api/off', {}); off = true; document.body.replaceChildren(el('main', '', 'Local Coder is off. You can close this page.')); } catch (e) { fail(e); }
+  if (!confirm('Turn it off? You can start it again on the computer itself, with the Local Coder icon.')) return;
+  try { await api('/api/off', {}); off = true; const m = el('main'); m.append(el('h1', '', title + ' is off'), el('p', '', 'To start it again, double-click Local Coder on the desktop or in the Start menu. You don\'t need to restart the computer.'),
+      el('p', '', 'You can close this page. If you leave it open, it comes back by itself.')); m.style.padding = '10vh 24px'; document.body.replaceChildren(m);
+    await new Promise(r => setTimeout(r, 1500));
+    while (true) { try { if ((await fetch('/', {cache: 'no-store'})).ok) return location.reload(); } catch (e) {} await new Promise(r => setTimeout(r, 2000)); }
+  } catch (e) { fail(e); }
 };
+$('again').onclick = async () => { if (!confirm('Restart now? The conversation is cleared; your files stay.')) return;
+  try { await api('/api/restart', {}); status('Restarting. This page comes back by itself.'); } catch (e) { fail(e); } };
 $('signin').onclick = login;
 $('pw').onkeydown = e => { if (e.key === 'Enter') login(); };
 $('login').oncancel = e => e.preventDefault();
