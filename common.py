@@ -11,6 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path(os.environ.get("LOCAL_CODER_HOME") or Path.home() / ".local-coder").resolve()
+MAX_LOG = 100_000_000     # a command that prints more than this is in an endless loop
 MAX_OUTPUT = 8000         # characters of tool output given back to the model
 
 
@@ -94,15 +95,23 @@ def run_process(command, cancel=None, timeout=120, cwd=None, env=None, low=False
         deadline, note = time.time() + timeout, ""
         while proc.poll() is None:
             stopped = cancel is not None and cancel.is_set()
-            if stopped or time.time() > deadline:
+            flood = os.fstat(log.fileno()).st_size > MAX_LOG
+            if stopped or flood or time.time() > deadline:
                 kill_tree(proc)
                 if stopped:
                     raise Cancelled
-                note = f"\n[stopped after {timeout} seconds]"
+                note = "\n[stopped: it kept printing without end]" if flood else f"\n[stopped after {timeout} seconds]"
                 break
             time.sleep(0.05)
+        size = log.seek(0, 2)
         log.seek(0)
-        out = log.read()
+        if size > 400_000:                       # only the start and the end, cut at whole lines
+            start = log.read(100_000).rpartition(b"\n")
+            log.seek(size - 100_000)
+            end = log.read(100_000).partition(b"\n")
+            out = (start[0] or start[2]) + b"\n[...]\n" + (end[2] or end[0])
+        else:
+            out = log.read()
     try:
         out = out.decode("utf-8")
     except UnicodeDecodeError:                   # older Windows programs use the console's own characters

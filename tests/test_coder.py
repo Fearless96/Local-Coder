@@ -27,6 +27,7 @@ os.environ["LOCAL_CODER_HOME"] = _home.name
 import access  # noqa: E402
 import attach  # noqa: E402
 import commands  # noqa: E402
+import common  # noqa: E402
 import runtime  # noqa: E402
 import single  # noqa: E402
 import coder  # noqa: E402
@@ -63,7 +64,7 @@ class FakeOllama(ThreadingHTTPServer):
                     self.wfile.write(json.dumps(o).encode() + b"\n")
 
             def do_GET(self):
-                self.send(200, {"models": [{"name": "fake-coder:1b"}, {"name": "big:cloud"},
+                self.send(200, {"models": [] if self.path == "/api/ps" else [{"name": "fake-coder:1b"}, {"name": "big:cloud"},
                                            {"name": "x", "remote_host": "https://ollama.com"}]})
 
             def do_POST(self):
@@ -78,6 +79,11 @@ class FakeOllama(ThreadingHTTPServer):
                 msg = outer.script.pop(0)
                 if msg == "too big":
                     return self.send(500, {"error": "model requires more system memory"})
+                if msg == "bad_alloc":           # halfway an answer, as the engine does
+                    return self.send(200, {"message": {"content": "Half an ans"}}, {
+                        "error": "llama-server completion error: got exception: std::bad_alloc"})
+                if msg == "crash":
+                    return self.send(500, {"error": "model runner has unexpectedly stopped"})
                 if msg == "slow":
                     time.sleep(5)
                     return
@@ -263,6 +269,46 @@ class AgentTests(Base):
         with self.assertRaises(ToolError):
             attach.save(self.agent.ws, "cut.txt", 10, io.BytesIO(b"123"))
         self.assertEqual(list((self.root / "attachments").iterdir()), [])
+
+    def test_goes_on_after_too_little_memory(self):
+        self.agent.ctx = 32768
+        self.run_agent(call("write_file", path="a", content="x"), "bad_alloc", "bad_alloc", "bad_alloc", {"content": "Done."})
+        self.assertEqual(self.agent.messages[-1]["content"], "Done.")
+        self.assertEqual([r["options"]["num_ctx"] for r in self.fake.requests], [32768, 32768, 32768, 16384, 8192])
+        self.assertIn("/api/generate", [p for p, _ in self.fake.other])          # everything was unloaded
+        self.assertFalse([e for e in self.events if e["type"] == "error"])
+        self.assertEqual(self.agent.window(), 8192)                              # and it stays that way
+
+    def test_too_little_memory_is_explained(self):
+        self.run_agent(*["bad_alloc"] * 9)
+        self.assertLess(len(self.fake.requests), 4)
+        text = [e["text"] for e in self.events if e["type"] == "error"][0]
+        self.assertIn("too little free memory", text)
+        self.assertIn("bad_alloc", text)
+
+    def test_goes_on_after_a_crash(self):
+        self.run_agent("crash", "crash", {"content": "Done."})
+        self.assertEqual(self.agent.messages[-1]["content"], "Done.")
+        self.fake.requests.clear()
+        self.run_agent(*["crash"] * 9)
+        self.assertEqual(len(self.fake.requests), 4)                             # and it does not try for ever
+
+    def test_endless_output(self):
+        code = "while True: print('still going ' * 1000)"
+        with mock.patch.object(common, "MAX_LOG", 2_000_000):
+            out = common.run_process([sys.executable, "-c", code], timeout=60)
+        self.assertIn("without end", out)
+        self.assertLess(len(out), 9000)
+
+    def test_search_that_takes_for_ever(self):
+        (self.root / "a.txt").write_text("a" * 40 + "\nplain é", "utf-8")
+        self.assertEqual(self.agent.ws.search("plain"), "a.txt:2: plain é")
+        self.assertEqual(self.agent.ws.search("nothing"), "No matches.")
+        cancel = threading.Event()
+        threading.Timer(1, cancel.set).start()
+        start = time.time()
+        self.assertRaises(common.Cancelled, self.agent.ws.search, "(a+)+b", ".", cancel)
+        self.assertLess(time.time() - start, 5)
 
     def test_plan_mode_changes_nothing(self):
         self.agent.config.update(auto_edit=True, auto_run=True)

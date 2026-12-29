@@ -61,6 +61,22 @@ def options(config, layers):
     return out
 
 
+def memory():
+    """(free, total) working memory in GB. Windows counts its page file, as it refuses more only when that is full too."""
+    try:
+        if os.name == "nt":
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + \
+                    [(n, ctypes.c_ulonglong) for n in ("total", "free", "all_total", "all_free", "v", "w", "x")]
+            s = Status(length=ctypes.sizeof(Status))
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+            return min(s.free, s.all_free) / 2**30, s.total / 2**30
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        return pages * os.sysconf("SC_PAGE_SIZE") / 2**30, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30
+    except (AttributeError, ValueError, OSError):
+        return 0, 0
+
+
 def _cpu_times():
     if os.name == "nt":
         idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
@@ -90,6 +106,9 @@ class Meter:
                 out["cpu"] = round(100 * (1 - (now[0] - before[0]) / (now[1] - before[1])))
         except (OSError, ValueError, AttributeError):
             pass
+        free, total = memory()
+        if total:
+            out["ram"] = {"free": round(free, 1), "total": round(total)}
         try:
             r = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw",
                                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5,

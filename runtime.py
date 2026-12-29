@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import usage
 from common import HOME, Cancelled, ToolError, kill_tree
 
 DIR, MODELS = HOME / "runtime", HOME / "models"
@@ -33,7 +34,10 @@ process = None                          # the engine, if this program started it
 OWN, SHARED = "http://127.0.0.1:11439", "http://127.0.0.1:11434"
 # Settings that save graphics memory, and keep the engine offline apart from downloading models.
 SETTINGS = {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_NUM_PARALLEL": "1",
-            "OLLAMA_MAX_LOADED_MODELS": "1"}
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            # The engine keeps copies of earlier prompts in normal memory, by default up to 8 GB and 32 snapshots.
+            # With a large model that fills a computer with 32 GB, and ends in "std::bad_alloc".
+            "LLAMA_ARG_CACHE_RAM": "4096" if usage.memory()[1] > 60 else "0", "LLAMA_ARG_CTX_CHECKPOINTS": "4"}
 
 
 def program():

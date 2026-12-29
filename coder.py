@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -307,23 +308,25 @@ class Workspace:
             out.append(line)
         return clip("".join(out), MAX_OUTPUT + 200) or "(nothing there)"
 
-    def search(self, pattern, path="."):
-        try:
-            rx = re.compile(pattern)
-        except re.error:
-            rx = re.compile(re.escape(pattern))
-        out = []
-        for p in self.walk(self.path(path or ".")):
-            try:
-                text = self.read(self.path(p))
+    def search(self, pattern, path=".", cancel=None):
+        top = self.path(path or ".")
+        files = [top] if top.is_file() else self.walk(top)
+        inside = []
+        for p in files:
+            try:                                 # a link may lead out of the project
+                inside.append([self.rel(p), str(self.path(p) if p.is_symlink() else p)])
             except (ToolError, OSError):
                 continue
-            for n, line in enumerate(text.splitlines(), 1):
-                if rx.search(line):
-                    out.append(f"{self.rel(p)}:{n}: {line.strip()[:200]}")
-                    if len(out) == 100:
-                        return "\n".join(out) + "\n... more matches not shown"
-        return "\n".join(out) or "No matches."
+        with tempfile.TemporaryDirectory() as tmp:
+            names = Path(tmp, "files.json")
+            names.write_text(json.dumps(inside), "utf-8")
+            out = run_process([sys.executable, str(HERE / "find.py"), str(names), str(pattern)], cancel, 30)
+        status, _, found = out.partition("\n")
+        if "[stopped after" in found[:40]:
+            raise ToolError("That search took too long. Use a simpler pattern, such as a plain word, or one subfolder.")
+        if status != "exit code 0":
+            raise ToolError(f"The search failed. {found[-300:]}")
+        return found
 
     def plan_change(self, name, args):
         """Work out (path, old text, new text) for a write or edit; touches nothing."""
@@ -416,6 +419,15 @@ def risk(command):
     return next((why for pattern, why in RISKY if pattern.search(command)), None)
 
 
+def complete(text, start):
+    """Whether the first JSON object from there on is finished. Quick, as it is asked at every closing brace."""
+    try:
+        json.JSONDecoder(strict=False).raw_decode(text, text.index("{", start))
+        return True
+    except ValueError:
+        return False
+
+
 def find_text_calls(text, names=TOOL_NAMES):
     """Tool calls that a model wrote out as JSON text instead of making them properly.
 
@@ -498,6 +510,12 @@ You then get its result, and can make the next call. The tools are:
 </tools>"""
 
 # Where a tool call starts in streamed text, and a tail that might become one.
+SHORT = re.compile(r"bad_alloc|out of memory|not enough memory|insufficient memory|more system memory|allocat|"
+                   r"resource limitations|unable to load|OutOfDeviceMemory", re.I)     # errors about too little memory
+GONE = re.compile(r"does not answer|Lost the connection|no longer running|unexpectedly stopped|terminated|EOF|"
+                  r"connection (was )?(refused|reset)|forcibly closed", re.I)        # the engine itself crashed
+SMALLEST = 8192
+STARTING = threading.Lock()
 CALL_START = re.compile(r'(```\w*\s*)?(<tool_call>|<tools>|\{\s*"name"\s*:)')
 MAYBE_CALL = re.compile(r"[<{`][^<{`]{0,11}$")
 
@@ -516,6 +534,7 @@ class Agent:
         self.summary = ""        # what happened before that, once a chat gets very long
         self.dropped = []        # messages that still have to go into the summary
         self.grow = 1            # makes the window larger when a step does not fit
+        self.less, self.strikes = {}, 0          # model -> window that fits in memory; failures in a row
         self.plan, self.only = False, None       # only look, don't change; only these tools (for a helper)
         self.no_tools = set()    # models found to lack native tool support
         self.known = {}          # model -> what Ollama.about() says
@@ -533,7 +552,46 @@ class Agent:
         """How many tokens the model keeps in mind word for word."""
         want, most = self.config["context"], self.about()[2]
         size = most or self.ctx if want == "max" else want or self.ctx
-        return min(size * self.grow, most or max(size, CONTEXTS[3]))
+        size = min(size * self.grow, most or max(size, CONTEXTS[3]))
+        return min(size, self.less.get(self.model, size))
+
+    def recover(self, error, emit):
+        """After an engine error: make it work again, with less memory if needed. False = nothing more to try."""
+        text, size = str(error), self.window()
+        short, self.strikes = bool(SHORT.search(text)), self.strikes + 1
+        if self.cancel.is_set() or not short and (not GONE.search(text) or self.strikes > 3):
+            return False
+        emit({"type": "text_done", "text": ""})  # what it had written of this step comes again
+        if not short:
+            emit({"type": "status", "text": "The AI engine stopped; starting it again"})
+        elif self.grow > 1:
+            self.grow = 1
+        elif self.strikes > 1:                   # the first time, loading it afresh may be enough
+            if size <= SMALLEST or self.strikes > 8:
+                return False
+            self.less[self.model] = max(size // 2, SMALLEST)
+        if short:
+            emit({"type": "status", "text": f"Not enough memory; going on with a chat memory of {self.window():,} tokens"})
+        try:
+            self.ollama.unload(self.model)       # frees all that the engine had collected
+            for _ in range(40):
+                if not self.ollama.loaded(self.model) or self.cancel.wait(0.25):
+                    break
+        except (ModelError, OSError, ValueError):
+            self.cancel.wait(1)
+        start_engine(self.ollama)
+        return True
+
+    def explain(self, error):
+        if not SHORT.search(str(error)):
+            return str(error)
+        free, total = usage.memory()
+        return (f"This computer has too little free memory for {self.model}, also with the smallest chat memory. "
+                + (f"{free:.1f} of {total:.0f} GB is free now. " if total else "")
+                + "Close other programs, or choose a smaller model in Settings, under AI models. On Windows, also check "
+                "that the page file is on and the disk is not full."
+                + ("" if self.ollama.url == runtime.OWN else " The built-in AI engine, also in Settings, needs less memory.")
+                + f" (The engine said: {str(error)[:200]})")
 
     def about(self):
         if not self.model:
@@ -729,7 +787,7 @@ class Agent:
             body["tools"] = self.specs
         if self.about()[0]:
             body["think"] = think
-        calls, chunk = [], {}
+        calls, chunk, start = [], {}, CALL_START.search(text)
         stream = self.ollama.chat(body, self.cancel, self.hold)
         try:
             for chunk in stream:
@@ -740,19 +798,19 @@ class Agent:
                 piece = msg.get("content")
                 if not piece:
                     continue
-                text += piece
-                start = CALL_START.search(text)
+                text += piece                    # look only at what is new: a long answer must not get slower
+                start = start or CALL_START.search(text, max(0, len(text) - len(piece) - 40))
                 if start:
-                    path = re.search(r'"path"\s*:\s*"([^"]+)"', text[start.start():])
+                    path = re.search(r'"path"\s*:\s*"([^"]+)"', text[start.start():start.start() + 2000])
                     emit({"type": "status", "text": f"Preparing {path[1] if path else 'a step'} "
                           f"({len(text) - start.start()} characters)"})
-                hold = start or MAYBE_CALL.search(text)
+                hold = start or MAYBE_CALL.search(text, max(0, len(text) - 13))
                 upto = hold.start() if hold else len(text)
                 if upto > shown:
                     emit({"type": "text", "text": text[shown:upto]})
                     shown = upto
                 # One call at a time: stop here, so the model sees the real result.
-                if start and "}" in piece and find_text_calls(text, self.names)[0]:
+                if start and "}" in piece and complete(text, start.start()) and find_text_calls(text, self.names)[0]:
                     break
         except Paused:
             chunk = {"done_reason": "paused"}
@@ -773,6 +831,7 @@ class Agent:
         if not self.only:                        # a helper stops together with the one who asked
             self.cancel.clear()
             self.hold.clear()
+            start_engine(self.ollama)            # in case it stopped since the last time
         self.speed, self.plan, show = 0, plan, emit
         show({"type": "user", "text": shown or prompt, "files": list(files)})
         message = {"role": "user", "content": prompt}
@@ -799,11 +858,11 @@ class Agent:
             while True:                              # as many steps as it takes
                 try:
                     text, calls, reason = self.ask_model(show)
-                except ModelError:
-                    if self.grow == 1 or not may_grow:
+                    self.strikes = 0
+                except ModelError as e:
+                    if not self.recover(e, show):
                         raise
-                    self.grow, may_grow = 1, False   # probably too large for this computer
-                    show({"type": "status", "text": "Going on with the normal memory size"})
+                    may_grow = may_grow and not SHORT.search(str(e))      # larger does not fit on this computer
                     continue
                 if not calls and reason == "length" and cut < 6:
                     cut += 1                         # most likely one huge file in a single step
@@ -869,7 +928,8 @@ class Agent:
             show({"type": "error", "text": "Stopped."})
         except ModelError as e:
             self.close_turn("[interrupted]")
-            show({"type": "error", "text": str(e)})
+            self.strikes = 0
+            show({"type": "error", "text": self.explain(e)})
         except BaseException:
             self.close_turn("[interrupted]")
             raise
@@ -897,6 +957,7 @@ class Agent:
         """A second, short-lived agent with a memory of its own, that can only read."""
         sub = Agent(self.ollama, self.ws.root, self.model, self.ctx, self.config)
         sub.ws, sub.cancel, sub.known, sub.no_tools = self.ws, self.cancel, self.known, self.no_tools
+        sub.less = self.less
         sub.installed, sub.only = self.installed, READ_ONLY - {"ask_helper", "update_tasks"}
         problems = []
 
@@ -1035,7 +1096,8 @@ class Agent:
                 ok = not re.match(r"exit code (?!0\b)", result)
                 view = extra.view(args) if extra.view else None
             else:
-                detail = result = getattr(self.ws, name)(**args)
+                more = {"cancel": self.cancel} if name == "search" else {}
+                detail = result = getattr(self.ws, name)(**{**args, **more})
         except Cancelled:
             raise
         except Exception as e:                  # a failing tool is news for the model, not a crash
@@ -1090,11 +1152,17 @@ class App:
                 "thinking": ("thinking",), "busy": ("busy", "status", "thinking"),
                 "answered": ("approve", "answered"), "changed": ("changed",)}.get(kind, ())
         with self.news:
-            self.events = [] if kind == "reset" else \
-                [e for e in self.events if e[1]["type"] not in gone]
+            if kind == "reset":
+                self.events = []
+            elif gone:
+                self.events = [e for e in self.events if e[1]["type"] not in gone]
             self.seq += 1
             self.events.append((self.seq, ev))
             self.news.notify_all()
+
+    def since(self, after):
+        new = list(itertools.takewhile(lambda e: e[0] > after, reversed(self.events)))
+        return new[::-1]
 
     def follow(self, after, run_id):
         """Yield (number, event) from a point onwards, and a ping when it is quiet."""
@@ -1103,10 +1171,10 @@ class App:
         yield after, {"type": "hello", "run": self.run_id, "fresh": after == 0}
         while not self.closing.is_set():
             with self.news:
-                new = [e for e in self.events if e[0] > after]
+                new = self.since(after)
                 if not new:
                     self.news.wait(10)
-                    new = [e for e in self.events if e[0] > after]
+                    new = self.since(after)
             yield from new or [(after, {"type": "ping"})]
             if new:
                 after = new[-1][0]
@@ -1879,6 +1947,11 @@ def tune():
 
 def start_engine(ollama):
     """Start the engine that runs the AI model, if needed and if there is one."""
+    with STARTING:
+        _start_engine(ollama)
+
+
+def _start_engine(ollama):
     if ollama.running() or not runtime.program():
         return
     print("Starting the AI engine ...", flush=True)

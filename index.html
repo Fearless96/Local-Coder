@@ -678,7 +678,7 @@ const setUsage = () => { const mode = document.querySelector('[name=mode]:checke
 document.querySelectorAll('[name=mode]').forEach(r => r.onchange = setUsage);
 for (const k of ['gpu', 'cpu']) { $(k).oninput = () => $(k + 'out').textContent = $(k).value + '%'; $(k).onchange = setUsage; }
 setInterval(async () => { if (off || !$('settings').open || document.hidden) return;
-  try { const u = await api('/api/usage'); $('meter').textContent = 'Right now: ' + [u.cpu !== undefined && `processor ${u.cpu}%`,
+  try { const u = await api('/api/usage'); $('meter').textContent = 'Right now: ' + [u.cpu !== undefined && `processor ${u.cpu}%`, u.ram && `${u.ram.free} of ${u.ram.total} GB memory free`,
     u.gpu && `${u.gpu.name} ${u.gpu.use}%, ${u.gpu.used} of ${u.gpu.total} GB, ${u.gpu.power} W`].filter(Boolean).join('; '); } catch (e) {} }, 2000);
 $('studio').onclick = () => act(() => api('/api/studio', {}), 'Installing. You can keep working.');
 $('savefolders').onclick = () => act(() => change({folders: $('folders').value.split('\n').map(f => f.trim()).filter(Boolean)}), 'Saved.');
