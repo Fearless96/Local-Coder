@@ -218,6 +218,14 @@ class AgentTests(Base):
         for name in ("a.go", "../../b.go", "I am not sure."):                   # a fragment, outside, no name
             self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": name})
         self.assertEqual((self.root / "a.go").read_text(), "x" * 500)
+        self.agent.config["auto_run"] = True                                    # shown and run in one go: save it first
+        self.fake.tools_ok = False
+        step = json.dumps({"name": "run_command", "arguments": {"command": "echo hi"}})
+        self.run_agent({"content": f"{shown}\n<tool_call>\n{step}\n</tool_call>"}, {"content": "MAKE"},
+                       {"content": "new.go"}, {"content": "ok"})
+        self.assertTrue((self.root / "new.go").exists())
+        self.fake.tools_ok = True
+        self.agent.no_tools.clear()
         self.fake.requests.clear()
         self.run_agent({"content": "Use `x`:\n```sh\nls\n```"})                 # too short to matter
         self.assertEqual(len(self.fake.requests), 1)
@@ -518,7 +526,8 @@ class AgentTests(Base):
         self.assertEqual(self.agent.messages[-1]["content"], "ok")
 
     def test_going_in_circles_is_stopped(self):
-        self.run_agent(*[call("search", pattern=p) for p in "abababab"])
+        self.run_agent(*[call("search", pattern=p) for p in "abababababababab"])
+        self.assertEqual(sum("another way" in m["content"] for m in self.agent.messages), 1)      # one more chance
         self.assertIn("repeating", self.events[-1]["text"])
         self.run_agent(*[{"content": "again " * 100, "reason": "length"} for _ in range(9)])
         self.assertIn("repeating", self.events[-1]["text"])

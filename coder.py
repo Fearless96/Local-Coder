@@ -528,6 +528,8 @@ RUNNABLE = {".py", ".js", ".mjs", ".ts", ".go", ".rs", ".java", ".c", ".cpp", ".
 UNTESTED = ("You changed {0} but did not run it. Run it now with run_command, or its tests if there are any, without waiting "
             "for keyboard input. If it fails, fix the cause and run it again. If it cannot be run here, say so in one sentence.")
 FILE = re.compile(r"""[ \t]*<file path=["']?([^"'>\n]+)["']?>[ \t]*\n(.*?)</file>""", re.S)
+STUCK = ("You did the same step several times with the same result, so doing it again does not help. Think about why it "
+         "fails. Read the files it is about, check that they exist, and then change something or take another way.")
 LOOPED = ("You kept repeating the same thing, so that was cut off and nothing was done with it. Do it again, short and to the "
           "point. Never write long lists; use a loop in the code, and at most ten test cases.")
 MADE_UP = re.compile(r"<tool_response>|<file path=[^>]*>.*?</file>", re.S)
@@ -886,6 +888,7 @@ class Agent:
                 if pictures:
                     message["images"] = pictures
             done, broken, cut, circles, may_grow = [], 0, 0, 0, True
+            stuck = False
             changed, state, pushed = [], "", 0       # what was changed, whether it works, reminders given
             unsaved = not plan and not self.only     #                           # until a file is saved
             while True:                              # as many steps as it takes
@@ -920,9 +923,10 @@ class Agent:
                     continue
                 if not text and not calls and reason not in ("length", "circles"):
                     raise ModelError("The model gave an empty answer. Try rephrasing.")
-                if not calls and unsaved and reason != "length" and CODE.search(text):
-                    show({"type": "status", "text": "Looking what to save"})
-                    unsaved, calls = False, self.to_save(prompt, text)
+                running = calls and all((c.get("function") or {}).get("name") == "run_command" for c in calls)
+                if (not calls or running) and unsaved and reason != "length" and CODE.search(text):
+                    show({"type": "status", "text": "Looking what to save"})     # before it is run, too
+                    unsaved, calls = False, self.to_save(prompt, text) + calls
                 if not calls and not plan and reason not in ("length", "circles"):
                     calls = self.written_out(text)
                     text = text.split("<tool_response>")[0] if calls else text
@@ -985,6 +989,11 @@ class Agent:
                 # The same one, two or three steps, three times in a row, with the same results?
                 if any(len(done) >= 3 * n and done[-n:] == done[-2 * n:-n] == done[-3 * n:-2 * n]
                        for n in (1, 2, 3)):
+                    if not stuck:
+                        stuck, done = True, []
+                        show({"type": "status", "text": "That does not help; trying something else"})
+                        self.messages.append({"role": "user", "note": True, "content": STUCK})
+                        continue
                     raise ModelError("Stopped: the model kept repeating the same step. "
                                      "Try rephrasing, or a larger model.")
         except Cancelled:
