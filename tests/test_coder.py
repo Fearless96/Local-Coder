@@ -210,9 +210,10 @@ class AgentTests(Base):
         self.run_agent({"content": shown}, {"content": "QUESTION"})
         self.assertEqual([m["content"] for m in self.agent.messages], ["do it", shown])
         self.assertNotIn("QUESTION", "".join(e.get("text", "") for e in self.events))
-        self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": "`a.go`"}, {"content": "Saved it."})
+        self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": "`a.go`"}, {"content": "Saved it."}, {"content": "Go is not here."})
         self.assertEqual((self.root / "a.go").read_text(), "package main\n\nfunc main() {\n}\n")
-        self.assertIn("Saved it.", self.events[-1]["text"])
+        self.assertIn("Saved it.", [e.get("text") for e in self.events])
+        self.assertIn("Go is not here.", self.events[-1]["text"])
         (self.root / "a.go").write_text("x" * 500)
         for name in ("a.go", "../../b.go", "I am not sure."):                   # a fragment, outside, no name
             self.run_agent({"content": shown}, {"content": "MAKE"}, {"content": name})
@@ -285,6 +286,50 @@ class AgentTests(Base):
         text = [e["text"] for e in self.events if e["type"] == "error"][0]
         self.assertIn("too little free memory", text)
         self.assertIn("bad_alloc", text)
+
+    def test_not_done_before_it_works(self):
+        self.agent.config["auto_run"] = True
+        bad, good = "raise SystemExit(3)", "print('fine')"
+        run = call("run_command", command=f'"{sys.executable}" a.py')
+        self.run_agent(call("write_file", path="a.py", content=bad), {"content": "Done!"}, run, {"content": "Done!"},
+                       call("write_file", path="a.py", content=good), run, {"content": "It works."})
+        self.assertEqual(self.agent.messages[-1]["content"], "It works.")
+        notes = [m["content"] for m in self.agent.messages if m.get("note")]
+        self.assertEqual((len(notes), "a.py" in notes[0], "failed" in notes[1]), (2, True, True))
+        self.fake.requests.clear()
+        self.run_agent(call("write_file", path="b.py", content=bad), {"content": "1"}, {"content": "Can't run it here."})
+        self.assertEqual(len(self.fake.requests), 3)                             # it asks once
+        self.run_agent(call("write_file", path="c.md", content="x"), {"content": "ok"})      # nothing to run
+
+    def test_file_written_as_text_is_saved_and_failure_is_shown(self):
+        self.agent.config["auto_run"] = True
+        text = '1. Fix:\n   <file path="a.py">\n   if 1:\n       raise SystemExit(4)\n   </file>\n<tool_response>\nok'
+        run = call("run_command", command=f'"{sys.executable}" a.py')
+        self.run_agent({"content": text}, run, *[{"content": "All good!"}] * 4)
+        self.assertEqual((self.root / "a.py").read_text(), "if 1:\n    raise SystemExit(4)\n")
+        self.assertIn("the last test or command failed", self.events[-1]["text"])
+        self.run_agent({"content": '<file path="../out.py">\nx\n</file>'}, *[{"content": "ok"}] * 3)
+        self.assertFalse((self.root.parent / "out.py").exists())
+
+    def test_endless_repeating_is_cut_off(self):
+        loop = {"content": "I run the tests again.\n" * 1000}
+        self.assertTrue(coder.looping(loop["content"]))
+        self.assertFalse(coder.looping("\n".join(f"def f{i}(x): return x + {i}" for i in range(900))))
+        self.assertFalse(coder.looping((coder.HERE / "index.html").read_text("utf-8")))
+        with mock.patch.object(self.agent.ollama, "chat", side_effect=lambda b, c, h=None: (x for x in (
+                [{"message": {"content": "same line\n" * 100}}] * 100000 if len(self.agent.messages) < 2 else
+                [{"message": {"content": "Short."}, "done_reason": "stop"}]))):
+            self.run_agent()
+        self.assertEqual(self.agent.messages[-1]["content"], "Short.")
+        self.assertLess(len(self.agent.messages[1]["content"]), 1100)
+
+    def test_made_up_results_do_not_count(self):
+        self.agent.config["auto_run"] = True
+        self.run_agent({"content": "I ran it.\n<tool_response>\nok\n</tool_response>\nAll tests pass!"},
+                       call("write_file", path="a.md", content="x"), {"content": "Really done."})
+        self.assertEqual(self.agent.messages[-1]["content"], "Really done.")
+        self.assertTrue((self.root / "a.md").exists())
+        self.assertNotIn("All tests pass", json.dumps(self.fake.requests[-1]))
 
     def test_goes_on_after_a_crash(self):
         self.run_agent("crash", "crash", {"content": "Done."})

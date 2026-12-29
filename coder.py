@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import traceback
@@ -27,6 +28,7 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
+import zlib
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -419,6 +421,12 @@ def risk(command):
     return next((why for pattern, why in RISKY if pattern.search(command)), None)
 
 
+def looping(text):
+    """Whether the last stretch is the same thing over and over. Then it packs to almost nothing; normal code does not."""
+    end = text[-10_000:].encode("utf-8", "replace")
+    return len(text) >= 10_000 and len(zlib.compress(end)) < 0.045 * len(end)
+
+
 def complete(text, start):
     """Whether the first JSON object from there on is finished. Quick, as it is asked at every closing brace."""
     try:
@@ -515,6 +523,19 @@ SHORT = re.compile(r"bad_alloc|out of memory|not enough memory|insufficient memo
 GONE = re.compile(r"does not answer|Lost the connection|no longer running|unexpectedly stopped|terminated|EOF|"
                   r"connection (was )?(refused|reset)|forcibly closed", re.I)        # the engine itself crashed
 SMALLEST = 8192
+RUNNABLE = {".py", ".js", ".mjs", ".ts", ".go", ".rs", ".java", ".c", ".cpp", ".cs", ".rb", ".php", ".lua", ".pl", ".kt",
+            ".swift", ".sh", ".ps1", ".r", ".jl", ".hs", ".scala", ".dart", ".zig", ".ex", ".erl", ".ml", ".fs", ".nim"}
+UNTESTED = ("You changed {0} but did not run it. Run it now with run_command, or its tests if there are any, without waiting "
+            "for keyboard input. If it fails, fix the cause and run it again. If it cannot be run here, say so in one sentence.")
+FILE = re.compile(r"""[ \t]*<file path=["']?([^"'>\n]+)["']?>[ \t]*\n(.*?)</file>""", re.S)
+LOOPED = ("You kept repeating the same thing, so that was cut off and nothing was done with it. Do it again, short and to the "
+          "point. Never write long lists; use a loop in the code, and at most ten test cases.")
+MADE_UP = re.compile(r"<tool_response>|<file path=[^>]*>.*?</file>", re.S)
+NOTHING_DONE = ("You wrote a result or a file as text in your answer. That does nothing: no file was changed and nothing was run. "
+                "Do it for real now, with the tools write_file, edit_file and run_command, and wait for the real results.")
+FAILED = ("The last command failed, so the work is not done yet. Read the error, find the cause, repair the code and run it "
+          "again. Do not weaken or change tests to make them pass. If it only failed because it needs a keyboard or a screen, the "
+          "code may be fine: test it another way. If you cannot solve it, say honestly what does not work.")
 STARTING = threading.Lock()
 CALL_START = re.compile(r'(```\w*\s*)?(<tool_call>|<tools>|\{\s*"name"\s*:)')
 MAYBE_CALL = re.compile(r"[<{`][^<{`]{0,11}$")
@@ -788,12 +809,19 @@ class Agent:
         if self.about()[0]:
             body["think"] = think
         calls, chunk, start = [], {}, CALL_START.search(text)
+        thought, looked = "", len(text)
         stream = self.ollama.chat(body, self.cancel, self.hold)
         try:
             for chunk in stream:
                 msg = chunk.get("message") or {}
                 if msg.get("thinking"):
                     emit({"type": "thinking", "text": msg["thinking"]})
+                    thought += msg["thinking"]
+                if len(text) + len(thought) > looked + 2000:
+                    looked = len(text) + len(thought)
+                    if looping(text) or looping(thought):
+                        chunk = {"done_reason": "circles"}
+                        break
                 calls += msg.get("tool_calls") or []
                 piece = msg.get("content")
                 if not piece:
@@ -809,6 +837,10 @@ class Agent:
                 if upto > shown:
                     emit({"type": "text", "text": text[shown:upto]})
                     shown = upto
+                made_up = text.find("<tool_response>", max(0, len(text) - len(piece) - 20))
+                if made_up >= 0 and not start:   # it makes up the result itself: don't listen any further
+                    text = text[:made_up + 15]
+                    break
                 # One call at a time: stop here, so the model sees the real result.
                 if start and "}" in piece and complete(text, start.start()) and find_text_calls(text, self.names)[0]:
                     break
@@ -853,7 +885,8 @@ class Agent:
                                       "Look at the attached files and tell me what they are.") + more
                 if pictures:
                     message["images"] = pictures
-            done, broken, cut, may_grow = [], 0, 0, True
+            done, broken, cut, circles, may_grow = [], 0, 0, 0, True
+            changed, state, pushed = [], "", 0       # what was changed, whether it works, reminders given
             unsaved = not plan and not self.only     #                           # until a file is saved
             while True:                              # as many steps as it takes
                 try:
@@ -879,11 +912,20 @@ class Agent:
                                        "Continue in smaller steps: write a long file in parts of at "
                                        "most 200 lines, using write_file and then append."}]
                     continue
-                if not text and not calls and reason != "length":
+                if reason == "circles" and not calls and circles < 2:
+                    circles += 1
+                    show({"type": "status", "text": "It kept repeating itself; trying again"})
+                    self.messages += [{"role": "assistant", "content": text[:1000] or "[repeating]"},
+                                      {"role": "user", "note": True, "content": LOOPED}]
+                    continue
+                if not text and not calls and reason not in ("length", "circles"):
                     raise ModelError("The model gave an empty answer. Try rephrasing.")
                 if not calls and unsaved and reason != "length" and CODE.search(text):
                     show({"type": "status", "text": "Looking what to save"})
                     unsaved, calls = False, self.to_save(prompt, text)
+                if not calls and not plan and reason not in ("length", "circles"):
+                    calls = self.written_out(text)
+                    text = text.split("<tool_response>")[0] if calls else text
                 native = not self.text_mode()
                 msg = {"role": "assistant", "content": text}
                 if calls and native:
@@ -906,12 +948,34 @@ class Agent:
                     if reason == "circles":
                         show({"type": "error", "text": "Stopped: the model kept repeating itself. "
                               "Try rephrasing, or a larger model."})
+                    if reason not in ("length", "circles") and not plan and pushed < 3 and MADE_UP.search(text):
+                        pushed += 1
+                        show({"type": "status", "text": "Doing it for real"})
+                        self.messages.append({"role": "user", "note": True, "content": NOTHING_DONE})
+                        changed = changed or [""] if state == "failed" else changed      # so that it goes on until it works
+                        continue
+                    if reason not in ("length", "circles") and changed and state in ("untested", "failed") and pushed < 3:
+                        pushed += 1
+                        show({"type": "status", "text": "Testing it" if state == "untested" else "Not working yet; going on"})
+                        self.messages.append({"role": "user", "note": True, "content": FAILED if state == "failed" else
+                                              UNTESTED.format(", ".join(changed[-5:]))})
+                        state = state if state == "failed" else "asked"
+                        continue
+                    if changed and state == "failed":
+                        show({"type": "error", "text": "Careful: the last test or command failed, so this may not work yet. "
+                              "Say \"continue\" to let it try further, or choose a larger model."})
                     return
                 for call in calls:
                     fn = call.get("function") or {}
                     name, args = fn.get("name", ""), fn.get("arguments")
                     unsaved = unsaved and name not in ("write_file", "edit_file", "make_3d_model", "make_world")
                     result = self.use_tool(name, args, show, approve)
+                    if name == "run_command" and result.startswith("exit code"):
+                        state = "works" if result.startswith("exit code 0") else "failed"
+                    elif name in ("write_file", "edit_file") and result.startswith("Saved") and \
+                            Path(args["path"]).suffix.lower() in RUNNABLE:
+                        changed = [c for c in changed if c != args["path"]] + [args["path"]]
+                        state = "untested"
                     self.messages.append(
                         {"role": "tool", "tool_name": name, "content": result} if native else
                         {"role": "user", "note": True,
@@ -990,6 +1054,19 @@ class Agent:
         if self.about()[0]:
             body["think"] = False
         return "".join((c.get("message") or {}).get("content") or "" for c in self.ollama.chat(body, self.cancel)).strip()
+
+    def written_out(self, text):
+        """Steps for whole files that the model wrote as text, in the form in which it got to see them."""
+        calls = {}
+        for name, code in FILE.findall(text)[:12]:
+            try:
+                p, code = self.ws.path(name), textwrap.dedent(code)
+                old = self.ws.read(p) if p.exists() else ""
+            except (ToolError, OSError):
+                continue
+            if code.strip() and code.strip() != old.strip() and len(code) >= len(old) / 2:       # not a fragment
+                calls[name] = {"function": {"name": "write_file", "arguments": {"path": name, "content": code}}}
+        return list(calls.values())
 
     def to_save(self, prompt, text):
         """Steps that save the code in an answer. Small models often only show code that they should have saved."""
